@@ -3,7 +3,8 @@ from __future__ import annotations
 import json
 import sqlite3
 import threading
-from datetime import datetime, timezone
+from collections import defaultdict
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Optional
 
@@ -505,60 +506,211 @@ class SQLiteSafetyRepository(SafetyRepository):
                 if should_close:
                     conn.close()
 
-    def get_analytics_summary(self) -> dict[str, Any]:
-        conn, should_close = self._get_connection()
-        try:
-            conv_row = conn.execute(
-                """
-                SELECT
-                    COUNT(*) AS total_conversations,
-                    SUM(CASE WHEN compliance_status = 'Compliant' THEN 1 ELSE 0 END) AS compliant_count,
-                    SUM(CASE WHEN compliance_status != 'Compliant' THEN 1 ELSE 0 END) AS flagged_count
-                FROM conversations
-                """
-            ).fetchone()
+    def get_analytics_summary(self, date_range: str = 'all') -> dict[str, Any]:
+        with self._lock:
+            conn, should_close = self._get_connection()
+            try:
+                now_utc = datetime.now(timezone.utc)
+                cutoff_dt: Optional[datetime] = None
+                if date_range == '24h':
+                    cutoff_dt = now_utc - timedelta(hours=24)
+                elif date_range == '7d':
+                    cutoff_dt = now_utc - timedelta(days=7)
+                elif date_range == '30d':
+                    cutoff_dt = now_utc - timedelta(days=30)
+                elif date_range == '90d':
+                    cutoff_dt = now_utc - timedelta(days=90)
 
-            total_convs = int(conv_row['total_conversations'] or 0)
-            compliant_count = int(conv_row['compliant_count'] or 0)
-            flagged_count = int(conv_row['flagged_count'] or 0)
+                cutoff_iso = cutoff_dt.isoformat() if cutoff_dt is not None else None
 
-            finding_total_row = conn.execute('SELECT COUNT(*) AS cnt FROM findings').fetchone()
-            incident_total_row = conn.execute('SELECT COUNT(*) AS cnt FROM incidents').fetchone()
-            critical_inc_row = conn.execute(
-                "SELECT COUNT(*) AS cnt FROM incidents WHERE severity = 'critical'"
-            ).fetchone()
+                if cutoff_iso is not None:
+                    run_rows = conn.execute(
+                        """
+                        SELECT call_id, policy_version, payload_json, created_at
+                        FROM evaluation_runs
+                        WHERE created_at >= ?
+                        ORDER BY created_at DESC, call_id ASC
+                        """,
+                        (cutoff_iso,),
+                    ).fetchall()
+                    finding_rows = conn.execute(
+                        """
+                        SELECT f.call_id, f.policy_version, f.severity, f.category
+                        FROM findings f
+                        INNER JOIN evaluation_runs er
+                            ON f.call_id = er.call_id AND f.policy_version = er.policy_version
+                        WHERE er.created_at >= ?
+                        """,
+                        (cutoff_iso,),
+                    ).fetchall()
+                    incident_rows = conn.execute(
+                        """
+                        SELECT i.incident_id, i.call_id, i.policy_id, i.policy_name,
+                               i.violation_category, i.severity, i.review_status,
+                               i.detection_timestamp, i.agent_id
+                        FROM incidents i
+                        INNER JOIN evaluation_runs er
+                            ON i.call_id = er.call_id AND i.policy_version = er.policy_version
+                        WHERE er.created_at >= ?
+                        ORDER BY i.detection_timestamp DESC, i.incident_id ASC
+                        """,
+                        (cutoff_iso,),
+                    ).fetchall()
+                else:
+                    run_rows = conn.execute(
+                        """
+                        SELECT call_id, policy_version, payload_json, created_at
+                        FROM evaluation_runs
+                        ORDER BY created_at DESC, call_id ASC
+                        """
+                    ).fetchall()
+                    finding_rows = conn.execute(
+                        'SELECT call_id, policy_version, severity, category FROM findings'
+                    ).fetchall()
+                    incident_rows = conn.execute(
+                        """
+                        SELECT incident_id, call_id, policy_id, policy_name,
+                               violation_category, severity, review_status,
+                               detection_timestamp, agent_id
+                        FROM incidents
+                        ORDER BY detection_timestamp DESC, incident_id ASC
+                        """
+                    ).fetchall()
 
-            sev_rows = conn.execute(
-                'SELECT severity, COUNT(*) AS cnt FROM findings GROUP BY severity ORDER BY severity ASC'
-            ).fetchall()
-            cat_rows = conn.execute(
-                'SELECT COALESCE(category, \'Uncategorized\') AS category, COUNT(*) AS cnt FROM findings GROUP BY category ORDER BY cnt DESC, category ASC'
-            ).fetchall()
-            status_rows = conn.execute(
-                'SELECT review_status, COUNT(*) AS cnt FROM incidents GROUP BY review_status ORDER BY review_status ASC'
-            ).fetchall()
+                findings_by_run: dict[tuple[str, str], int] = defaultdict(int)
+                sev_counts: dict[str, int] = defaultdict(int)
+                cat_counts: dict[str, int] = defaultdict(int)
+                for fr in finding_rows:
+                    findings_by_run[(fr['call_id'], fr['policy_version'])] += 1
+                    sev_counts[fr['severity']] += 1
+                    cat_counts[fr['category'] or 'Uncategorized'] += 1
 
-            compliance_rate = (
-                round((compliant_count / total_convs) * 100.0, 2)
-                if total_convs > 0
-                else 100.0
-            )
+                total_evaluations = len(run_rows)
+                unique_calls: dict[str, str] = {}
+                compliant_evaluations = 0
+                buckets: dict[str, dict[str, Any]] = {}
+                recent_evaluations: list[dict[str, Any]] = []
 
-            return {
-                'totalConversations': total_convs,
-                'compliantConversations': compliant_count,
-                'flaggedConversations': flagged_count,
-                'totalFindings': int(finding_total_row['cnt'] or 0),
-                'totalIncidents': int(incident_total_row['cnt'] or 0),
-                'criticalIncidents': int(critical_inc_row['cnt'] or 0),
-                'complianceRate': compliance_rate,
-                'severityBreakdown': {r['severity']: int(r['cnt']) for r in sev_rows},
-                'categoryBreakdown': {r['category']: int(r['cnt']) for r in cat_rows},
-                'incidentStatusBreakdown': {r['review_status']: int(r['cnt']) for r in status_rows},
-                'evaluationPrecision': None,
-                'evaluationRecall': None,
-                'evaluationMetricsNote': 'Unavailable until human-annotated ground-truth evaluation labels are supplied.',
-            }
-        finally:
-            if should_close:
-                conn.close()
+                for idx, rr in enumerate(run_rows):
+                    payload = json.loads(rr['payload_json'])
+                    status = payload.get('complianceStatus', 'Compliant')
+                    call_id = rr['call_id']
+                    pol_ver = rr['policy_version']
+                    created_at = rr['created_at']
+                    run_findings_count = findings_by_run.get((call_id, pol_ver), 0)
+
+                    if call_id not in unique_calls:
+                        unique_calls[call_id] = status
+                    if status == 'Compliant':
+                        compliant_evaluations += 1
+
+                    if idx < 5:
+                        recent_evaluations.append(
+                            {
+                                'callId': call_id,
+                                'agentId': payload.get('agentId', ''),
+                                'agentName': payload.get('agentName', ''),
+                                'workflow': payload.get('workflow', ''),
+                                'complianceStatus': status,
+                                'overallSeverity': payload.get('overallSeverity', 'none'),
+                                'findingsCount': run_findings_count,
+                                'policyVersion': pol_ver,
+                                'evaluatedAt': created_at,
+                            }
+                        )
+
+                    dt = datetime.fromisoformat(created_at)
+                    if dt.tzinfo is None:
+                        dt = dt.replace(tzinfo=timezone.utc)
+                    else:
+                        dt = dt.astimezone(timezone.utc)
+
+                    if date_range == '24h':
+                        bucket_key = dt.strftime('%Y-%m-%d %H:00')
+                        bucket_label = dt.strftime('%H:00 UTC')
+                    else:
+                        bucket_key = dt.strftime('%Y-%m-%d')
+                        bucket_label = dt.strftime('%b %d')
+
+                    if bucket_key not in buckets:
+                        buckets[bucket_key] = {
+                            'bucket': bucket_key,
+                            'label': bucket_label,
+                            'evaluations': 0,
+                            'findings': 0,
+                        }
+                    buckets[bucket_key]['evaluations'] += 1
+                    buckets[bucket_key]['findings'] += run_findings_count
+
+                total_convs = len(unique_calls)
+                compliant_convs = sum(1 for st in unique_calls.values() if st == 'Compliant')
+                flagged_convs = total_convs - compliant_convs
+
+                status_counts: dict[str, int] = defaultdict(int)
+                critical_incidents = 0
+                open_incidents = 0
+                recent_incidents: list[dict[str, Any]] = []
+
+                for idx, ir in enumerate(incident_rows):
+                    status_counts[ir['review_status']] += 1
+                    if ir['severity'] == 'critical':
+                        critical_incidents += 1
+                    if ir['review_status'] == 'Open':
+                        open_incidents += 1
+                    if idx < 5:
+                        recent_incidents.append(
+                            {
+                                'incidentId': ir['incident_id'],
+                                'callId': ir['call_id'],
+                                'policyId': ir['policy_id'],
+                                'policyName': ir['policy_name'],
+                                'violationCategory': ir['violation_category'],
+                                'severity': ir['severity'],
+                                'reviewStatus': ir['review_status'],
+                                'detectionTimestamp': ir['detection_timestamp'],
+                                'agentId': ir['agent_id'],
+                            }
+                        )
+
+                compliance_rate: Optional[float] = (
+                    round((compliant_evaluations / total_evaluations) * 100.0, 2)
+                    if total_evaluations > 0
+                    else None
+                )
+
+                ordered_cats = dict(
+                    sorted(cat_counts.items(), key=lambda kv: (-kv[1], kv[0]))
+                )
+                time_series = [buckets[k] for k in sorted(buckets.keys())]
+
+                return {
+                    'dateRange': date_range,
+                    'totalEvaluations': total_evaluations,
+                    'totalConversations': total_convs,
+                    'compliantConversations': compliant_convs,
+                    'flaggedConversations': flagged_convs,
+                    'totalFindings': len(finding_rows),
+                    'totalIncidents': len(incident_rows),
+                    'openIncidents': open_incidents,
+                    'criticalIncidents': critical_incidents,
+                    'complianceRate': compliance_rate,
+                    'complianceRateDefinition': (
+                        'Percentage of evaluations with zero policy findings: '
+                        '(Compliant Evaluations / Total Evaluations) * 100.'
+                    ),
+                    'severityBreakdown': dict(sorted(sev_counts.items())),
+                    'categoryBreakdown': ordered_cats,
+                    'incidentStatusBreakdown': dict(sorted(status_counts.items())),
+                    'timeSeries': time_series,
+                    'recentEvaluations': recent_evaluations,
+                    'recentIncidents': recent_incidents,
+                    'evaluationPrecision': None,
+                    'evaluationRecall': None,
+                    'evaluationMetricsNote': (
+                        'Unavailable until human-annotated ground-truth evaluation '
+                        'labels are supplied.'
+                    ),
+                }
+            finally:
+                if should_close:
+                    conn.close()

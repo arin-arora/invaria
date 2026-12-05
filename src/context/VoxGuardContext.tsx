@@ -7,9 +7,10 @@ import React, {
   useState,
 } from 'react';
 import { DEFAULT_SETTINGS } from '../data/mockData';
-import { invariaApi } from '../services/api';
+import { backendApi, invariaApi } from '../services/api';
 import type {
   AgentStatRecord,
+  BackendHealthStatus,
   ConversationRecord,
   DateRangeKey,
   IncidentRecord,
@@ -50,6 +51,11 @@ interface InvariaContextValue {
   resetSettings: () => Promise<void>;
   apiMode: 'simulated' | 'remote';
   apiBaseUrl: string;
+  backendHealth: BackendHealthStatus | null;
+  backendHealthError: string | null;
+  backendChecking: boolean;
+  realOpenIncidentsCount: number | null;
+  refreshBackendStatus: () => Promise<void>;
 }
 
 const InvariaContext = createContext<InvariaContextValue | undefined>(undefined);
@@ -106,6 +112,35 @@ export const InvariaProvider: React.FC<{ children: React.ReactNode }> = ({
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [settings, setSettings] = useState<InvariaSettings>(DEFAULT_SETTINGS);
   const [simCounter, setSimCounter] = useState(822);
+  const [backendHealth, setBackendHealth] = useState<BackendHealthStatus | null>(null);
+  const [backendHealthError, setBackendHealthError] = useState<string | null>(null);
+  const [backendChecking, setBackendChecking] = useState<boolean>(true);
+  const [realOpenIncidentsCount, setRealOpenIncidentsCount] = useState<number | null>(null);
+
+  const refreshBackendStatus = useCallback(async () => {
+    setBackendChecking(true);
+    try {
+      const [health, summary] = await Promise.all([
+        backendApi.getHealth(),
+        backendApi.getAnalyticsSummary('all'),
+      ]);
+      setBackendHealth(health);
+      setBackendHealthError(null);
+      setRealOpenIncidentsCount(summary.openIncidents);
+    } catch (err) {
+      setBackendHealth(null);
+      setRealOpenIncidentsCount(null);
+      setBackendHealthError(
+        err instanceof Error ? err.message : 'Backend API unavailable',
+      );
+    } finally {
+      setBackendChecking(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshBackendStatus();
+  }, [refreshBackendStatus]);
 
   useEffect(() => {
     let active = true;
@@ -298,8 +333,13 @@ export const InvariaProvider: React.FC<{ children: React.ReactNode }> = ({
       settings,
       updateSettings,
       resetSettings,
-      apiMode: invariaApi.mode,
-      apiBaseUrl: invariaApi.baseUrl,
+      apiMode: backendHealth ? 'remote' : invariaApi.mode,
+      apiBaseUrl: backendHealth ? '/api/v1 (FastAPI + SQLite)' : invariaApi.baseUrl,
+      backendHealth,
+      backendHealthError,
+      backendChecking,
+      realOpenIncidentsCount,
+      refreshBackendStatus,
     }),
     [
       loading,
@@ -321,6 +361,11 @@ export const InvariaProvider: React.FC<{ children: React.ReactNode }> = ({
       settings,
       updateSettings,
       resetSettings,
+      backendHealth,
+      backendHealthError,
+      backendChecking,
+      realOpenIncidentsCount,
+      refreshBackendStatus,
     ],
   );
 

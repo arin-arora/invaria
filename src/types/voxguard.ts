@@ -260,3 +260,71 @@ export interface OverviewDataset {
   severityBreakdown: SeverityBreakdownPoint[];
   categoryBreakdown: CategoryBreakdownPoint[];
 }
+
+export interface BackendHealthStatus {
+  status: 'ok';
+  service: string;
+  version: string;
+  environment: string;
+  engine_mode: 'deterministic';
+  policy_version: string;
+  registered_invariants_count: number;
+  timestamp: string;
+}
+
+export interface RealTimeSeriesBucket {
+  bucket: string;
+  label: string;
+  evaluations: number;
+  findings: number;
+}
+
+export interface RecentEvaluationSummary {
+  callId: string;
+  agentId: string;
+  agentName: string;
+  workflow: string;
+  complianceStatus: 'Compliant' | 'Flagged' | 'Violation Confirmed';
+  overallSeverity: Severity | 'none';
+  findingsCount: number;
+  policyVersion: string;
+  evaluatedAt: string;
+}
+
+export interface RecentIncidentSummary {
+  incidentId: string;
+  callId: string;
+  policyId: string;
+  policyName: string;
+  violationCategory: PolicyCategory;
+  severity: Severity;
+  reviewStatus: ReviewStatus;
+  detectionTimestamp: string;
+  agentId: string;
+}
+
+export interface RealAnalyticsSummary {
+  dateRange: DateRangeKey | 'all';
+  totalEvaluations: number;
+  totalConversations: number;
+  compliantConversations: number;
+  flaggedConversations: number;
+  totalFindings: number;
+  totalIncidents: number;
+  openIncidents: number;
+  criticalIncidents: number;
+  complianceRate: number | null;
+  complianceRateDefinition: string;
+  severityBreakdown: Record<string, number>;
+  categoryBreakdown: Record<string, number>;
+  incidentStatusBreakdown: Record<string, number>;
+  timeSeries: RealTimeSeriesBucket[];
+  recentEvaluations: RecentEvaluationSummary[];
+  recentIncidents: RecentIncidentSummary[];
+  policyVersion: string;
+  registeredRulesCount: number;
+  enabledRulesCount: number;
+  evaluationPrecision: number | null;
+  evaluationRecall: number | null;
+  evaluationMetricsNote: string;
+}

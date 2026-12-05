@@ -38,10 +38,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
   mobileOpen,
   onCloseMobile,
 }) => {
-  const { incidents } = useInvaria();
-  const openIncidentCount = incidents.filter(
-    (inc) => inc.reviewStatus === 'Open' || inc.reviewStatus === 'Escalated',
-  ).length;
+  const { incidents, backendHealth, realOpenIncidentsCount } = useInvaria();
+  const openIncidentCount =
+    realOpenIncidentsCount !== null
+      ? realOpenIncidentsCount
+      : incidents.filter(
+          (inc) => inc.reviewStatus === 'Open' || inc.reviewStatus === 'Escalated',
+        ).length;
 
   const navContent = (isMobile: boolean) => {
     const isCollapsed = !isMobile && collapsed;
@@ -110,11 +113,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
           {!isCollapsed && (
             <div className="mb-3 rounded-md border border-slate-800/90 bg-[#101624] px-3 py-2.5">
               <div className="flex items-center justify-between text-[11px]">
-                <span className="font-medium text-slate-300">Target Scale</span>
-                <span className="font-mono text-indigo-300">100k/day</span>
+                <span className="font-medium text-slate-300">Engine Mode</span>
+                <span className="font-mono text-indigo-300">
+                  {backendHealth ? backendHealth.engine_mode : 'deterministic'}
+                </span>
               </div>
               <p className="mt-1 text-[11px] leading-snug text-slate-500">
-                Trust every interaction. Simulated evaluation workspace.
+                Trust every interaction.{' '}
+                {backendHealth
+                  ? `API v${backendHealth.version} · ${backendHealth.policy_version}`
+                  : 'FastAPI + SQLite verification workspace.'}
               </p>
             </div>
           )}

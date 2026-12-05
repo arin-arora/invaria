@@ -53,6 +53,18 @@ def evaluate_conversation(
 
 
 @router.get(
+    '',
+    response_model=list[ConversationRecordSchema],
+    response_model_by_alias=True,
+    summary='List evaluated conversations',
+)
+def list_conversations(request: Request) -> list[ConversationRecordSchema]:
+    """List persisted evaluated conversations ordered by creation time descending."""
+    repo = request.app.state.repository
+    return repo.list_conversations()
+
+
+@router.get(
     '/{conversation_id}',
     response_model=ConversationRecordSchema,
     response_model_by_alias=True,

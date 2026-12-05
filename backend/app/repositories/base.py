@@ -73,5 +73,5 @@ class SafetyRepository(ABC):
         """Update review status and append an audit trail entry."""
 
     @abstractmethod
-    def get_analytics_summary(self) -> dict[str, Any]:
-        """Aggregate persisted conversation, finding, and incident statistics."""
+    def get_analytics_summary(self, date_range: str = 'all') -> dict[str, Any]:
+        """Aggregate persisted conversation, finding, and incident statistics for a date window."""

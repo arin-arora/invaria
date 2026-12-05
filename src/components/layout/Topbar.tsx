@@ -19,7 +19,7 @@ interface TopbarProps {
 const ROUTE_META: Record<string, { title: string; subtitle: string }> = {
   '/': {
     title: 'Overview',
-    subtitle: 'Simulated safety telemetry across 100,000 daily voice-agent scale',
+    subtitle: 'Persisted evaluation metrics, safety findings & backend health',
   },
   '/live-monitoring': {
     title: 'Live Monitoring',
@@ -65,7 +65,9 @@ export const Topbar: React.FC<TopbarProps> = ({ onOpenMobileMenu }) => {
     notifications,
     markNotificationRead,
     markAllNotificationsRead,
-    apiMode,
+    backendHealth,
+    backendHealthError,
+    backendChecking,
   } = useInvaria();
 
   const [query, setQuery] = useState('');
@@ -255,11 +257,27 @@ export const Topbar: React.FC<TopbarProps> = ({ onOpenMobileMenu }) => {
         {/* System Status Indicator */}
         <div
           className="hidden xl:flex items-center gap-2 rounded-md border border-slate-800 bg-[#101624] px-2.5 py-1 text-[11px]"
-          title="Frontend operates against a simulated data service layer"
+          title={
+            backendHealth
+              ? `${backendHealth.service} (${backendHealth.environment}) · Policy ${backendHealth.policy_version}`
+              : backendHealthError ?? 'Checking FastAPI backend connectivity'
+          }
         >
-          <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+          <span
+            className={`h-1.5 w-1.5 rounded-full ${
+              backendChecking
+                ? 'bg-indigo-400 animate-pulse'
+                : backendHealth
+                  ? 'bg-emerald-400'
+                  : 'bg-red-400'
+            }`}
+          />
           <span className="font-medium text-slate-300">
-            {apiMode === 'simulated' ? 'Simulated Telemetry' : 'API Connected'}
+            {backendChecking
+              ? 'Checking API...'
+              : backendHealth
+                ? 'Backend Connected'
+                : 'Backend Offline'}
           </span>
         </div>
 
