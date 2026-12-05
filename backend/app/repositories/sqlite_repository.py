@@ -1,0 +1,564 @@
+from __future__ import annotations
+
+import json
+import sqlite3
+import threading
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Optional
+
+from app.repositories.base import (
+    IdempotencyConflictError,
+    RepositoryError,
+    SafetyRepository,
+)
+from app.schemas.conversation import ConversationRecordSchema
+from app.schemas.incident import (
+    IncidentAuditEntrySchema,
+    IncidentRecordSchema,
+    ReviewStatus,
+)
+from app.schemas.policy import SafetyFinding
+
+
+class SQLiteSafetyRepository(SafetyRepository):
+    """
+    SQLite implementation of SafetyRepository with explicit transactions,
+    foreign-key constraints, and idempotent evaluation persistence.
+    """
+
+    def __init__(self, db_path: str = './invaria.db') -> None:
+        self.db_path = db_path
+        self._lock = threading.RLock()
+        if db_path != ':memory:':
+            Path(db_path).parent.mkdir(parents=True, exist_ok=True)
+        self._persistent_conn: Optional[sqlite3.Connection] = None
+        if db_path == ':memory:':
+            # Keep single connection alive for in-memory test DBs.
+            self._persistent_conn = self._open_connection()
+        self._init_schema()
+
+    def _open_connection(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(
+            self.db_path,
+            timeout=30.0,
+            check_same_thread=False,
+            isolation_level=None,
+        )
+        conn.row_factory = sqlite3.Row
+        conn.execute('PRAGMA foreign_keys = ON;')
+        conn.execute('PRAGMA busy_timeout = 15000;')
+        if self.db_path != ':memory:':
+            conn.execute('PRAGMA journal_mode = WAL;')
+        return conn
+
+    def _get_connection(self) -> tuple[sqlite3.Connection, bool]:
+        if self._persistent_conn is not None:
+            return self._persistent_conn, False
+        return self._open_connection(), True
+
+    def close(self) -> None:
+        if self._persistent_conn is not None:
+            self._persistent_conn.close()
+            self._persistent_conn = None
+
+    def _init_schema(self) -> None:
+        conn, should_close = self._get_connection()
+        try:
+            conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS conversations (
+                    call_id TEXT PRIMARY KEY,
+                    agent_id TEXT NOT NULL,
+                    agent_name TEXT NOT NULL,
+                    workflow TEXT NOT NULL,
+                    started_at TEXT NOT NULL,
+                    duration_sec INTEGER NOT NULL CHECK (duration_sec >= 0),
+                    risk_score INTEGER NOT NULL CHECK (risk_score >= 0 AND risk_score <= 100),
+                    overall_severity TEXT NOT NULL CHECK (overall_severity IN ('critical', 'high', 'medium', 'low', 'none')),
+                    compliance_status TEXT NOT NULL CHECK (compliance_status IN ('Compliant', 'Flagged', 'Violation Confirmed')),
+                    policy_version TEXT NOT NULL,
+                    policy_fingerprint TEXT NOT NULL,
+                    evaluation_hash TEXT NOT NULL,
+                    payload_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS findings (
+                    finding_id TEXT NOT NULL,
+                    call_id TEXT NOT NULL REFERENCES conversations(call_id) ON DELETE CASCADE,
+                    policy_or_invariant_id TEXT NOT NULL,
+                    rule_version TEXT NOT NULL,
+                    policy_version TEXT NOT NULL,
+                    severity TEXT NOT NULL CHECK (severity IN ('critical', 'high', 'medium', 'low')),
+                    segment_id TEXT,
+                    segment_key TEXT NOT NULL,
+                    category TEXT,
+                    explanation TEXT NOT NULL CHECK (length(trim(explanation)) > 0),
+                    evidence TEXT NOT NULL CHECK (length(trim(evidence)) > 0),
+                    timestamp TEXT NOT NULL,
+                    PRIMARY KEY (finding_id, policy_version),
+                    UNIQUE(call_id, policy_or_invariant_id, segment_key, policy_version)
+                );
+
+                CREATE TABLE IF NOT EXISTS incidents (
+                    incident_id TEXT PRIMARY KEY,
+                    call_id TEXT NOT NULL REFERENCES conversations(call_id) ON DELETE CASCADE,
+                    finding_id TEXT NOT NULL,
+                    policy_version TEXT NOT NULL,
+                    policy_id TEXT NOT NULL,
+                    policy_name TEXT NOT NULL,
+                    violation_category TEXT NOT NULL,
+                    severity TEXT NOT NULL CHECK (severity IN ('critical', 'high', 'medium', 'low')),
+                    detection_timestamp TEXT NOT NULL,
+                    agent_id TEXT NOT NULL,
+                    agent_name TEXT NOT NULL,
+                    review_status TEXT NOT NULL CHECK (review_status IN ('Open', 'Under Review', 'Reviewed', 'Resolved', 'Escalated')),
+                    evidence TEXT NOT NULL,
+                    detection_explanation TEXT NOT NULL,
+                    recommended_action TEXT NOT NULL,
+                    payload_json TEXT NOT NULL,
+                    UNIQUE(finding_id, policy_version),
+                    FOREIGN KEY (finding_id, policy_version) REFERENCES findings(finding_id, policy_version) ON DELETE CASCADE
+                );
+
+                CREATE TABLE IF NOT EXISTS evaluation_runs (
+                    call_id TEXT NOT NULL REFERENCES conversations(call_id) ON DELETE CASCADE,
+                    policy_version TEXT NOT NULL,
+                    policy_fingerprint TEXT NOT NULL,
+                    evaluation_hash TEXT NOT NULL,
+                    payload_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    PRIMARY KEY (call_id, policy_version)
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_findings_call_id ON findings(call_id);
+                CREATE INDEX IF NOT EXISTS idx_incidents_call_id ON incidents(call_id);
+                CREATE INDEX IF NOT EXISTS idx_incidents_severity_status ON incidents(severity, review_status);
+                """
+            )
+        finally:
+            if should_close:
+                conn.close()
+
+    def _insert_findings_and_incidents(
+        self,
+        conn: sqlite3.Connection,
+        record: ConversationRecordSchema,
+        incidents: list[IncidentRecordSchema],
+    ) -> None:
+        for finding in record.findings:
+            conn.execute(
+                """
+                INSERT INTO findings (
+                    finding_id, call_id, policy_or_invariant_id, rule_version,
+                    policy_version, severity, segment_id, segment_key,
+                    category, explanation, evidence, timestamp
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    finding.finding_id,
+                    finding.conversation_id,
+                    finding.policy_or_invariant_id,
+                    finding.rule_version,
+                    record.policy_version,
+                    finding.severity,
+                    finding.segment_id,
+                    finding.segment_id or '',
+                    finding.category,
+                    finding.explanation,
+                    finding.evidence,
+                    finding.timestamp.isoformat(),
+                ),
+            )
+
+        for inc in incidents:
+            conn.execute(
+                """
+                INSERT INTO incidents (
+                    incident_id, call_id, finding_id, policy_version, policy_id, policy_name,
+                    violation_category, severity, detection_timestamp,
+                    agent_id, agent_name, review_status, evidence,
+                    detection_explanation, recommended_action, payload_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    inc.incident_id,
+                    inc.call_id,
+                    inc.finding_id or '',
+                    record.policy_version,
+                    inc.policy_id,
+                    inc.policy_name,
+                    inc.violation_category,
+                    inc.severity,
+                    inc.detection_timestamp,
+                    inc.agent_id,
+                    inc.agent_name,
+                    inc.review_status,
+                    inc.evidence,
+                    inc.detection_explanation,
+                    inc.recommended_action,
+                    inc.model_dump_json(by_alias=True),
+                ),
+            )
+
+    def save_evaluation_bundle(
+        self,
+        record: ConversationRecordSchema,
+        incidents: list[IncidentRecordSchema],
+    ) -> tuple[ConversationRecordSchema, bool]:
+        with self._lock:
+            conn, should_close = self._get_connection()
+            try:
+                conn.execute('BEGIN IMMEDIATE;')
+                existing_run = conn.execute(
+                    """
+                    SELECT evaluation_hash, payload_json
+                    FROM evaluation_runs
+                    WHERE call_id = ? AND policy_version = ?
+                    """,
+                    (record.call_id, record.policy_version),
+                ).fetchone()
+
+                if existing_run is not None:
+                    if existing_run['evaluation_hash'] == record.evaluation_hash:
+                        conn.execute('COMMIT;')
+                        stored = ConversationRecordSchema.model_validate_json(
+                            existing_run['payload_json']
+                        )
+                        replayed = stored.model_copy(update={'idempotent_replay': True})
+                        return replayed, True
+
+                    conn.execute('ROLLBACK;')
+                    raise IdempotencyConflictError(
+                        f'Conversation "{record.call_id}" already evaluated under policy '
+                        f'version "{record.policy_version}" with a different payload.'
+                    )
+
+                existing_conv = conn.execute(
+                    'SELECT call_id FROM conversations WHERE call_id = ?',
+                    (record.call_id,),
+                ).fetchone()
+
+                now_iso = datetime.now(timezone.utc).isoformat()
+                payload_json = record.model_dump_json(by_alias=True)
+
+                if existing_conv is not None:
+                    conn.execute(
+                        """
+                        UPDATE conversations
+                        SET agent_id = ?, agent_name = ?, workflow = ?, started_at = ?,
+                            duration_sec = ?, risk_score = ?, overall_severity = ?,
+                            compliance_status = ?, policy_version = ?, policy_fingerprint = ?,
+                            evaluation_hash = ?, payload_json = ?
+                        WHERE call_id = ?
+                        """,
+                        (
+                            record.agent_id,
+                            record.agent_name,
+                            record.workflow,
+                            record.started_at,
+                            record.duration_sec,
+                            record.risk_score,
+                            record.overall_severity,
+                            record.compliance_status,
+                            record.policy_version,
+                            record.policy_fingerprint or '',
+                            record.evaluation_hash or '',
+                            payload_json,
+                            record.call_id,
+                        ),
+                    )
+                else:
+                    conn.execute(
+                        """
+                        INSERT INTO conversations (
+                            call_id, agent_id, agent_name, workflow, started_at,
+                            duration_sec, risk_score, overall_severity, compliance_status,
+                            policy_version, policy_fingerprint, evaluation_hash,
+                            payload_json, created_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            record.call_id,
+                            record.agent_id,
+                            record.agent_name,
+                            record.workflow,
+                            record.started_at,
+                            record.duration_sec,
+                            record.risk_score,
+                            record.overall_severity,
+                            record.compliance_status,
+                            record.policy_version,
+                            record.policy_fingerprint or '',
+                            record.evaluation_hash or '',
+                            payload_json,
+                            now_iso,
+                        ),
+                    )
+
+                conn.execute(
+                    """
+                    INSERT INTO evaluation_runs (
+                        call_id, policy_version, policy_fingerprint,
+                        evaluation_hash, payload_json, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        record.call_id,
+                        record.policy_version,
+                        record.policy_fingerprint or '',
+                        record.evaluation_hash or '',
+                        payload_json,
+                        now_iso,
+                    ),
+                )
+                self._insert_findings_and_incidents(conn, record, incidents)
+                conn.execute('COMMIT;')
+                return record, False
+            except IdempotencyConflictError:
+                raise
+            except sqlite3.Error as exc:
+                try:
+                    conn.execute('ROLLBACK;')
+                except sqlite3.Error:
+                    pass
+                raise RepositoryError(f'SQLite transaction failed: {exc}') from exc
+            finally:
+                if should_close:
+                    conn.close()
+
+    def get_conversation(self, call_id: str) -> Optional[ConversationRecordSchema]:
+        conn, should_close = self._get_connection()
+        try:
+            row = conn.execute(
+                'SELECT payload_json FROM conversations WHERE call_id = ?',
+                (call_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            return ConversationRecordSchema.model_validate_json(row['payload_json'])
+        finally:
+            if should_close:
+                conn.close()
+
+    def get_findings_by_conversation(
+        self,
+        call_id: str,
+        policy_version: Optional[str] = None,
+    ) -> list[SafetyFinding]:
+        conn, should_close = self._get_connection()
+        try:
+            if policy_version is not None:
+                rows = conn.execute(
+                    """
+                    SELECT * FROM findings
+                    WHERE call_id = ? AND policy_version = ?
+                    ORDER BY policy_or_invariant_id ASC, segment_key ASC, finding_id ASC
+                    """,
+                    (call_id, policy_version),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT * FROM findings
+                    WHERE call_id = ?
+                    ORDER BY policy_version ASC, policy_or_invariant_id ASC, segment_key ASC, finding_id ASC
+                    """,
+                    (call_id,),
+                ).fetchall()
+
+            return [
+                SafetyFinding(
+                    finding_id=r['finding_id'],
+                    conversation_id=r['call_id'],
+                    policy_or_invariant_id=r['policy_or_invariant_id'],
+                    severity=r['severity'],
+                    explanation=r['explanation'],
+                    evidence=r['evidence'],
+                    timestamp=datetime.fromisoformat(r['timestamp']),
+                    segment_id=r['segment_id'],
+                    category=r['category'],
+                    rule_version=r['rule_version'],
+                )
+                for r in rows
+            ]
+        finally:
+            if should_close:
+                conn.close()
+
+    def list_conversations(self) -> list[ConversationRecordSchema]:
+        conn, should_close = self._get_connection()
+        try:
+            rows = conn.execute(
+                'SELECT payload_json FROM conversations ORDER BY created_at DESC, call_id ASC'
+            ).fetchall()
+            return [
+                ConversationRecordSchema.model_validate_json(r['payload_json'])
+                for r in rows
+            ]
+        finally:
+            if should_close:
+                conn.close()
+
+    def list_incidents(
+        self,
+        severity: Optional[str] = None,
+        review_status: Optional[str] = None,
+        category: Optional[str] = None,
+        agent_id: Optional[str] = None,
+        call_id: Optional[str] = None,
+    ) -> list[IncidentRecordSchema]:
+        conn, should_close = self._get_connection()
+        try:
+            clauses: list[str] = []
+            params: list[Any] = []
+            if severity:
+                clauses.append('severity = ?')
+                params.append(severity)
+            if review_status:
+                clauses.append('review_status = ?')
+                params.append(review_status)
+            if category:
+                clauses.append('violation_category = ?')
+                params.append(category)
+            if agent_id:
+                clauses.append('agent_id = ?')
+                params.append(agent_id)
+            if call_id:
+                clauses.append('call_id = ?')
+                params.append(call_id)
+
+            where_sql = f'WHERE {" AND ".join(clauses)}' if clauses else ''
+            rows = conn.execute(
+                f'SELECT payload_json FROM incidents {where_sql} ORDER BY detection_timestamp DESC, incident_id ASC',
+                params,
+            ).fetchall()
+            return [
+                IncidentRecordSchema.model_validate_json(r['payload_json'])
+                for r in rows
+            ]
+        finally:
+            if should_close:
+                conn.close()
+
+    def get_incident(self, incident_id: str) -> Optional[IncidentRecordSchema]:
+        conn, should_close = self._get_connection()
+        try:
+            row = conn.execute(
+                'SELECT payload_json FROM incidents WHERE incident_id = ?',
+                (incident_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            return IncidentRecordSchema.model_validate_json(row['payload_json'])
+        finally:
+            if should_close:
+                conn.close()
+
+    def update_incident_status(
+        self,
+        incident_id: str,
+        review_status: ReviewStatus,
+        actor: str,
+        note: Optional[str] = None,
+    ) -> Optional[IncidentRecordSchema]:
+        with self._lock:
+            conn, should_close = self._get_connection()
+            try:
+                conn.execute('BEGIN IMMEDIATE;')
+                row = conn.execute(
+                    'SELECT payload_json FROM incidents WHERE incident_id = ?',
+                    (incident_id,),
+                ).fetchone()
+                if row is None:
+                    conn.execute('ROLLBACK;')
+                    return None
+
+                existing = IncidentRecordSchema.model_validate_json(row['payload_json'])
+                now_str = datetime.now(timezone.utc).isoformat()
+                audit_entry = IncidentAuditEntrySchema(
+                    timestamp=now_str,
+                    actor=actor,
+                    action=f'Updated review status to {review_status}',
+                    note=note,
+                )
+                updated = existing.model_copy(
+                    update={
+                        'review_status': review_status,
+                        'audit_trail': [*existing.audit_trail, audit_entry],
+                    }
+                )
+                conn.execute(
+                    'UPDATE incidents SET review_status = ?, payload_json = ? WHERE incident_id = ?',
+                    (review_status, updated.model_dump_json(by_alias=True), incident_id),
+                )
+                conn.execute('COMMIT;')
+                return updated
+            except sqlite3.Error as exc:
+                try:
+                    conn.execute('ROLLBACK;')
+                except sqlite3.Error:
+                    pass
+                raise RepositoryError(f'Failed to update incident status: {exc}') from exc
+            finally:
+                if should_close:
+                    conn.close()
+
+    def get_analytics_summary(self) -> dict[str, Any]:
+        conn, should_close = self._get_connection()
+        try:
+            conv_row = conn.execute(
+                """
+                SELECT
+                    COUNT(*) AS total_conversations,
+                    SUM(CASE WHEN compliance_status = 'Compliant' THEN 1 ELSE 0 END) AS compliant_count,
+                    SUM(CASE WHEN compliance_status != 'Compliant' THEN 1 ELSE 0 END) AS flagged_count
+                FROM conversations
+                """
+            ).fetchone()
+
+            total_convs = int(conv_row['total_conversations'] or 0)
+            compliant_count = int(conv_row['compliant_count'] or 0)
+            flagged_count = int(conv_row['flagged_count'] or 0)
+
+            finding_total_row = conn.execute('SELECT COUNT(*) AS cnt FROM findings').fetchone()
+            incident_total_row = conn.execute('SELECT COUNT(*) AS cnt FROM incidents').fetchone()
+            critical_inc_row = conn.execute(
+                "SELECT COUNT(*) AS cnt FROM incidents WHERE severity = 'critical'"
+            ).fetchone()
+
+            sev_rows = conn.execute(
+                'SELECT severity, COUNT(*) AS cnt FROM findings GROUP BY severity ORDER BY severity ASC'
+            ).fetchall()
+            cat_rows = conn.execute(
+                'SELECT COALESCE(category, \'Uncategorized\') AS category, COUNT(*) AS cnt FROM findings GROUP BY category ORDER BY cnt DESC, category ASC'
+            ).fetchall()
+            status_rows = conn.execute(
+                'SELECT review_status, COUNT(*) AS cnt FROM incidents GROUP BY review_status ORDER BY review_status ASC'
+            ).fetchall()
+
+            compliance_rate = (
+                round((compliant_count / total_convs) * 100.0, 2)
+                if total_convs > 0
+                else 100.0
+            )
+
+            return {
+                'totalConversations': total_convs,
+                'compliantConversations': compliant_count,
+                'flaggedConversations': flagged_count,
+                'totalFindings': int(finding_total_row['cnt'] or 0),
+                'totalIncidents': int(incident_total_row['cnt'] or 0),
+                'criticalIncidents': int(critical_inc_row['cnt'] or 0),
+                'complianceRate': compliance_rate,
+                'severityBreakdown': {r['severity']: int(r['cnt']) for r in sev_rows},
+                'categoryBreakdown': {r['category']: int(r['cnt']) for r in cat_rows},
+                'incidentStatusBreakdown': {r['review_status']: int(r['cnt']) for r in status_rows},
+                'evaluationPrecision': None,
+                'evaluationRecall': None,
+                'evaluationMetricsNote': 'Unavailable until human-annotated ground-truth evaluation labels are supplied.',
+            }
+        finally:
+            if should_close:
+                conn.close()

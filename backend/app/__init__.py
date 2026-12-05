@@ -1,0 +1,1 @@
+"""INVARIA backend application package."""

@@ -1,0 +1,18 @@
+services:
+  invaria-api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: invaria-backend
+    ports:
+      - "8000:8000"
+    environment:
+      INVARIA_ENVIRONMENT: production
+      INVARIA_SQLITE_DB_PATH: /data/invaria.db
+      INVARIA_POLICY_VERSION: 0.2.0-demo
+    volumes:
+      - invaria_sqlite_data:/data
+    restart: unless-stopped
+
+volumes:
+  invaria_sqlite_data:
