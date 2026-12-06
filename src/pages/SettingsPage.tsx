@@ -1,513 +1,310 @@
-import React, { useEffect, useState } from 'react';
-import { Check, RotateCcw, Save, Server } from 'lucide-react';
+import React, { useState } from 'react';
+import { Link } from 'react-router-dom';
+import {
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  RefreshCw,
+  RotateCcw,
+  Save,
+  Scale,
+} from 'lucide-react';
 import { useInvaria } from '../context/VoxGuardContext';
-import type { DateRangeKey, InvariaSettings } from '../types/voxguard';
 import { Badge } from '../components/ui/Badge';
 import { Card, CardHeader } from '../components/ui/Card';
+import type { DateRangeKey, UiPreferences } from '../types/voxguard';
 
 export const SettingsPage: React.FC = () => {
-  const { settings, updateSettings, resetSettings, apiMode, apiBaseUrl } =
-    useInvaria();
+  const {
+    backendConnected,
+    backendHealth,
+    systemStatus,
+    backendError,
+    analyticsSummary,
+    refreshing,
+    refreshAll,
+    preferences,
+    updatePreferences,
+    resetPreferences,
+    apiBaseUrl,
+  } = useInvaria();
 
-  const [draft, setDraft] = useState<InvariaSettings>(settings);
-  const [savedBanner, setSavedBanner] = useState<string | null>(null);
+  const [draft, setDraft] = useState<UiPreferences>(preferences);
+  const [savedNotice, setSavedNotice] = useState<string | null>(null);
+  const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
 
-  useEffect(() => {
-    setDraft(settings);
-  }, [settings]);
-
-  const handleSave = async (e: React.FormEvent) => {
+  const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
-    await updateSettings(draft);
-    setSavedBanner('Configuration saved to frontend state.');
-    setTimeout(() => setSavedBanner(null), 3500);
+    updatePreferences({
+      ...draft,
+      operatorActor:
+        draft.operatorActor.trim() || 'safety.reviewer@invaria.local',
+    });
+    setSavedNotice('Settings saved.');
+    window.setTimeout(() => setSavedNotice(null), 3000);
   };
 
-  const handleReset = async () => {
-    await resetSettings();
-    setSavedBanner('Restored default demo settings.');
-    setTimeout(() => setSavedBanner(null), 3500);
+  const handleReset = () => {
+    resetPreferences();
+    setDraft({
+      defaultDateRange: 'all',
+      compactDensity: false,
+      showDemoPolicyNotices: true,
+      operatorActor: 'safety.reviewer@invaria.local',
+    });
+    setSavedNotice('Settings reset to defaults.');
+    window.setTimeout(() => setSavedNotice(null), 3000);
   };
 
   return (
-    <form onSubmit={(e) => void handleSave(e)} className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <p className="text-[12px] text-slate-400">
-            Configure frontend monitoring preferences, threshold defaults, and inspect
-            planned FastAPI service bindings.
-          </p>
-        </div>
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => void handleReset()}
-            className="inline-flex items-center gap-1.5 rounded-md border border-slate-700 bg-[#101624] px-3 py-1.5 text-[12px] font-medium text-slate-300 hover:bg-slate-800 transition-colors"
-          >
-            <RotateCcw className="h-3.5 w-3.5" />
-            Reset Defaults
-          </button>
-          <button
-            type="submit"
-            className="inline-flex items-center gap-1.5 rounded-md border border-indigo-500/40 bg-indigo-500/20 px-3.5 py-1.5 text-[12px] font-medium text-indigo-100 hover:bg-indigo-500/30 transition-colors"
-          >
-            <Save className="h-3.5 w-3.5" />
-            Save Preferences
-          </button>
-        </div>
-      </div>
-
-      {savedBanner && (
-        <div className="flex items-center gap-2 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-4 py-2.5 text-[12px] text-emerald-300">
-          <Check className="h-4 w-4" />
-          {savedBanner}
-        </div>
-      )}
-
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-        {/* General Preferences */}
+    <div className="space-y-5">
+      <form onSubmit={handleSave}>
         <Card>
           <CardHeader
-            title="General Preferences"
-            subtitle="Workspace display and default date window"
+            title="Compliance workspace settings"
+            subtitle="Configure default reviewer attribution, reporting windows, and table layout"
           />
-          <div className="space-y-3.5 p-4 text-[12px]">
-            <label className="block">
-              <span className="font-medium text-slate-300">Workspace Name</span>
-              <input
-                type="text"
-                value={draft.general.workspaceName}
-                onChange={(e) =>
-                  setDraft({
-                    ...draft,
-                    general: { ...draft.general, workspaceName: e.target.value },
-                  })
-                }
-                className="mt-1 h-8 w-full rounded-md border border-slate-800 bg-[#0D1320] px-3 text-slate-200 focus:border-indigo-500/60 focus:outline-none"
-              />
-            </label>
-
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div className="space-y-5 p-5 text-[13px]">
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
               <label className="block">
-                <span className="font-medium text-slate-300">Timezone</span>
-                <select
-                  value={draft.general.timezone}
+                <span className="text-[12px] font-medium text-slate-700">
+                  Default compliance reviewer / actor
+                </span>
+                <input
+                  type="text"
+                  value={draft.operatorActor}
                   onChange={(e) =>
-                    setDraft({
-                      ...draft,
-                      general: { ...draft.general, timezone: e.target.value },
-                    })
+                    setDraft((d) => ({ ...d, operatorActor: e.target.value }))
                   }
-                  className="mt-1 h-8 w-full rounded-md border border-slate-800 bg-[#0D1320] px-2.5 text-slate-200 focus:border-indigo-500/60 focus:outline-none"
-                >
-                  <option value="Asia/Kolkata (IST)">Asia/Kolkata (IST)</option>
-                  <option value="UTC">UTC</option>
-                  <option value="America/New_York (EST)">America/New_York (EST)</option>
-                </select>
+                  className="mt-1.5 w-full rounded-md border border-slate-200 bg-white px-3 py-2 text-[13px] text-slate-900 focus:border-blue-500 focus:outline-none"
+                />
+                <span className="mt-1 block text-[11px] text-slate-500">
+                  Recorded in incident audit logs when acknowledging or
+                  resolving cases.
+                </span>
               </label>
 
               <label className="block">
-                <span className="font-medium text-slate-300">
-                  Default Date Range
+                <span className="text-[12px] font-medium text-slate-700">
+                  Default reporting window
                 </span>
                 <select
-                  value={draft.general.defaultDateRange}
+                  value={draft.defaultDateRange}
                   onChange={(e) =>
-                    setDraft({
-                      ...draft,
-                      general: {
-                        ...draft.general,
-                        defaultDateRange: e.target.value as DateRangeKey,
-                      },
-                    })
+                    setDraft((d) => ({
+                      ...d,
+                      defaultDateRange: e.target.value as DateRangeKey,
+                    }))
                   }
-                  className="mt-1 h-8 w-full rounded-md border border-slate-800 bg-[#0D1320] px-2.5 text-slate-200 focus:border-indigo-500/60 focus:outline-none"
+                  className="mt-1.5 w-full rounded-md border border-slate-200 bg-white px-3 py-2 text-[13px] text-slate-900 focus:border-blue-500 focus:outline-none"
                 >
+                  <option value="all">All time</option>
                   <option value="24h">Last 24 hours</option>
                   <option value="7d">Last 7 days</option>
                   <option value="30d">Last 30 days</option>
                   <option value="90d">Last 90 days</option>
                 </select>
+                <span className="mt-1 block text-[11px] text-slate-500">
+                  Default period applied on Overview and Reports &amp; Analytics.
+                </span>
               </label>
             </div>
 
-            <label className="flex items-center justify-between rounded-md border border-slate-800/80 bg-[#0D1320] px-3 py-2.5 cursor-pointer">
-              <div>
-                <span className="block font-medium text-slate-200">
-                  Compact Table Density
-                </span>
-                <span className="text-[11px] text-slate-400">
-                  Reduce vertical padding in Incident and Session tables
-                </span>
-              </div>
-              <input
-                type="checkbox"
-                checked={draft.general.compactTables}
-                onChange={(e) =>
-                  setDraft({
-                    ...draft,
-                    general: { ...draft.general, compactTables: e.target.checked },
-                  })
-                }
-                className="h-4 w-4 accent-indigo-500"
-              />
-            </label>
-          </div>
-        </Card>
-
-        {/* Monitoring Configuration */}
-        <Card>
-          <CardHeader
-            title="Monitoring Configuration"
-            subtitle="Simulated ingestion scale & transcript privacy parameters"
-          />
-          <div className="space-y-3.5 p-4 text-[12px]">
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <label className="block">
-                <span className="font-medium text-slate-300">
-                  Target Daily Call Volume
-                </span>
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+              <label className="flex cursor-pointer items-start justify-between gap-3 rounded-md border border-slate-200 bg-slate-50 p-4">
+                <div>
+                  <div className="font-medium text-slate-900">
+                    Show demonstration policy scope notice
+                  </div>
+                  <p className="mt-0.5 text-[12px] text-slate-600">
+                    Displays the governance disclaimer distinguishing sample
+                    demonstration rules from configured enterprise policies.
+                  </p>
+                </div>
                 <input
-                  type="number"
-                  min={1000}
-                  step={1000}
-                  value={draft.monitoring.targetDailyVolume}
+                  type="checkbox"
+                  checked={draft.showDemoPolicyNotices}
                   onChange={(e) =>
-                    setDraft({
-                      ...draft,
-                      monitoring: {
-                        ...draft.monitoring,
-                        targetDailyVolume: Number(e.target.value) || 100000,
-                      },
-                    })
+                    setDraft((d) => ({
+                      ...d,
+                      showDemoPolicyNotices: e.target.checked,
+                    }))
                   }
-                  className="mt-1 h-8 w-full rounded-md border border-slate-800 bg-[#0D1320] px-3 font-mono text-slate-200 focus:border-indigo-500/60 focus:outline-none"
+                  className="mt-1 h-4 w-4 rounded border-slate-300 accent-[#0F2942]"
                 />
               </label>
 
-              <label className="block">
-                <span className="font-medium text-slate-300">
-                  Evaluation Sampling (%)
-                </span>
+              <label className="flex cursor-pointer items-start justify-between gap-3 rounded-md border border-slate-200 bg-slate-50 p-4">
+                <div>
+                  <div className="font-medium text-slate-900">
+                    Compact register rows
+                  </div>
+                  <p className="mt-0.5 text-[12px] text-slate-600">
+                    Increases row density across Conversation Audits and
+                    Incidents tables.
+                  </p>
+                </div>
                 <input
-                  type="number"
-                  min={1}
-                  max={100}
-                  value={draft.monitoring.samplingRatePercent}
+                  type="checkbox"
+                  checked={draft.compactDensity}
                   onChange={(e) =>
-                    setDraft({
-                      ...draft,
-                      monitoring: {
-                        ...draft.monitoring,
-                        samplingRatePercent: Math.min(
-                          100,
-                          Math.max(1, Number(e.target.value) || 100),
-                        ),
-                      },
-                    })
+                    setDraft((d) => ({
+                      ...d,
+                      compactDensity: e.target.checked,
+                    }))
                   }
-                  className="mt-1 h-8 w-full rounded-md border border-slate-800 bg-[#0D1320] px-3 font-mono text-slate-200 focus:border-indigo-500/60 focus:outline-none"
+                  className="mt-1 h-4 w-4 rounded border-slate-300 accent-[#0F2942]"
                 />
               </label>
             </div>
 
-            <label className="block">
-              <span className="font-medium text-slate-300">
-                Transcript Retention Window (Days)
-              </span>
-              <input
-                type="number"
-                min={7}
-                max={365}
-                value={draft.monitoring.transcriptRetentionDays}
-                onChange={(e) =>
-                  setDraft({
-                    ...draft,
-                    monitoring: {
-                      ...draft.monitoring,
-                      transcriptRetentionDays: Number(e.target.value) || 30,
-                    },
-                  })
-                }
-                className="mt-1 h-8 w-full rounded-md border border-slate-800 bg-[#0D1320] px-3 font-mono text-slate-200 focus:border-indigo-500/60 focus:outline-none"
-              />
-            </label>
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 pt-4">
+              <Link
+                to="/policies"
+                className="inline-flex items-center gap-1.5 text-[12px] font-medium text-blue-700 hover:text-blue-800"
+              >
+                <Scale className="h-4 w-4" />
+                Manage compliance policies →
+              </Link>
 
-            <label className="flex items-center justify-between rounded-md border border-slate-800/80 bg-[#0D1320] px-3 py-2.5 cursor-pointer">
-              <div>
-                <span className="block font-medium text-slate-200">
-                  Mask PII in Preview Feeds
-                </span>
-                <span className="text-[11px] text-slate-400">
-                  Placeholder UI setting for future backend redaction middleware
-                </span>
-              </div>
-              <input
-                type="checkbox"
-                checked={draft.monitoring.maskSensitivePreview}
-                onChange={(e) =>
-                  setDraft({
-                    ...draft,
-                    monitoring: {
-                      ...draft.monitoring,
-                      maskSensitivePreview: e.target.checked,
-                    },
-                  })
-                }
-                className="h-4 w-4 accent-indigo-500"
-              />
-            </label>
-          </div>
-        </Card>
-
-        {/* Detection Configuration */}
-        <Card>
-          <CardHeader
-            title="Detection Configuration"
-            subtitle="Invariant verification strictness and classifier thresholds"
-          />
-          <div className="space-y-3.5 p-4 text-[12px]">
-            <div>
-              <div className="flex items-center justify-between">
-                <span className="font-medium text-slate-300">
-                  Classifier Confidence Threshold
-                </span>
-                <span className="font-mono text-indigo-300">
-                  {draft.detection.confidenceThreshold.toFixed(2)}
-                </span>
-              </div>
-              <input
-                type="range"
-                min={0.5}
-                max={0.99}
-                step={0.01}
-                value={draft.detection.confidenceThreshold}
-                onChange={(e) =>
-                  setDraft({
-                    ...draft,
-                    detection: {
-                      ...draft.detection,
-                      confidenceThreshold: parseFloat(e.target.value),
-                    },
-                  })
-                }
-                className="mt-2 w-full accent-indigo-500"
-              />
-            </div>
-
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <label className="block">
-                <span className="font-medium text-slate-300">
-                  Invariant Strictness
-                </span>
-                <select
-                  value={draft.detection.invariantStrictness}
-                  onChange={(e) =>
-                    setDraft({
-                      ...draft,
-                      detection: {
-                        ...draft.detection,
-                        invariantStrictness: e.target.value as
-                          | 'Standard'
-                          | 'Strict'
-                          | 'Audit',
-                      },
-                    })
-                  }
-                  className="mt-1 h-8 w-full rounded-md border border-slate-800 bg-[#0D1320] px-2.5 text-slate-200 focus:border-indigo-500/60 focus:outline-none"
+              <div className="flex flex-wrap items-center gap-2.5">
+                {savedNotice && (
+                  <span className="inline-flex items-center gap-1 text-[12px] text-emerald-700">
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    {savedNotice}
+                  </span>
+                )}
+                <button
+                  type="button"
+                  onClick={handleReset}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-3 py-1.5 text-[12px] font-medium text-slate-700 hover:bg-slate-50"
                 >
-                  <option value="Standard">Standard</option>
-                  <option value="Strict">Strict</option>
-                  <option value="Audit">Audit Only</option>
-                </select>
-              </label>
-
-              <label className="block">
-                <span className="font-medium text-slate-300">
-                  Batch Worker Concurrency
-                </span>
-                <input
-                  type="number"
-                  min={1}
-                  max={256}
-                  value={draft.detection.batchConcurrency}
-                  onChange={(e) =>
-                    setDraft({
-                      ...draft,
-                      detection: {
-                        ...draft.detection,
-                        batchConcurrency: Number(e.target.value) || 32,
-                      },
-                    })
-                  }
-                  className="mt-1 h-8 w-full rounded-md border border-slate-800 bg-[#0D1320] px-3 font-mono text-slate-200 focus:border-indigo-500/60 focus:outline-none"
-                />
-              </label>
-            </div>
-
-            <label className="flex items-center justify-between rounded-md border border-slate-800/80 bg-[#0D1320] px-3 py-2.5 cursor-pointer">
-              <div>
-                <span className="block font-medium text-slate-200">
-                  Auto-Escalate Critical Severity
-                </span>
-                <span className="text-[11px] text-slate-400">
-                  Route critical incidents directly to escalation queue
-                </span>
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  Reset defaults
+                </button>
+                <button
+                  type="submit"
+                  className="inline-flex items-center gap-1.5 rounded-md bg-[#0F2942] px-3.5 py-1.5 text-[12px] font-medium text-white hover:bg-[#173B5E]"
+                >
+                  <Save className="h-3.5 w-3.5" />
+                  Save settings
+                </button>
               </div>
-              <input
-                type="checkbox"
-                checked={draft.detection.autoEscalateCritical}
-                onChange={(e) =>
-                  setDraft({
-                    ...draft,
-                    detection: {
-                      ...draft.detection,
-                      autoEscalateCritical: e.target.checked,
-                    },
-                  })
-                }
-                className="h-4 w-4 accent-indigo-500"
-              />
-            </label>
+            </div>
           </div>
         </Card>
+      </form>
 
-        {/* Notification Preferences */}
-        <Card>
-          <CardHeader
-            title="Notification Preferences"
-            subtitle="Alert routing preferences (frontend placeholder)"
-          />
-          <div className="space-y-3 p-4 text-[12px]">
-            <label className="flex items-center justify-between rounded-md border border-slate-800/80 bg-[#0D1320] px-3 py-2.5 cursor-pointer">
-              <span className="font-medium text-slate-200">
-                Critical Incident Alerts
-              </span>
-              <input
-                type="checkbox"
-                checked={draft.notifications.criticalIncidentAlerts}
-                onChange={(e) =>
-                  setDraft({
-                    ...draft,
-                    notifications: {
-                      ...draft.notifications,
-                      criticalIncidentAlerts: e.target.checked,
-                    },
-                  })
-                }
-                className="h-4 w-4 accent-indigo-500"
-              />
-            </label>
-
-            <label className="flex items-center justify-between rounded-md border border-slate-800/80 bg-[#0D1320] px-3 py-2.5 cursor-pointer">
-              <span className="font-medium text-slate-200">
-                Incident Escalation Alerts
-              </span>
-              <input
-                type="checkbox"
-                checked={draft.notifications.escalationAlerts}
-                onChange={(e) =>
-                  setDraft({
-                    ...draft,
-                    notifications: {
-                      ...draft.notifications,
-                      escalationAlerts: e.target.checked,
-                    },
-                  })
-                }
-                className="h-4 w-4 accent-indigo-500"
-              />
-            </label>
-
-            <label className="flex items-center justify-between rounded-md border border-slate-800/80 bg-[#0D1320] px-3 py-2.5 cursor-pointer">
-              <span className="font-medium text-slate-200">
-                Daily Compliance Digest
-              </span>
-              <input
-                type="checkbox"
-                checked={draft.notifications.dailyComplianceDigest}
-                onChange={(e) =>
-                  setDraft({
-                    ...draft,
-                    notifications: {
-                      ...draft.notifications,
-                      dailyComplianceDigest: e.target.checked,
-                    },
-                  })
-                }
-                className="h-4 w-4 accent-indigo-500"
-              />
-            </label>
-
-            <label className="block">
-              <span className="font-medium text-slate-300">
-                Alert Webhook / Email Target (Not Connected)
-              </span>
-              <input
-                type="text"
-                value={draft.notifications.alertDestination}
-                onChange={(e) =>
-                  setDraft({
-                    ...draft,
-                    notifications: {
-                      ...draft.notifications,
-                      alertDestination: e.target.value,
-                    },
-                  })
-                }
-                className="mt-1 h-8 w-full rounded-md border border-slate-800 bg-[#0D1320] px-3 font-mono text-[11px] text-slate-300 focus:border-indigo-500/60 focus:outline-none"
-              />
-            </label>
-          </div>
-        </Card>
-      </div>
-
-      {/* System Information */}
+      {/* Expandable System & Storage Diagnostics */}
       <Card>
-        <CardHeader
-          title="System Information & Backend Integration Contract"
-          subtitle="Frontend-only release ready to bind to FastAPI REST services"
-          action={
-            <div className="flex items-center gap-2">
-              <Server className="h-3.5 w-3.5 text-indigo-400" />
-              <Badge tone="indigo">
-                {apiMode === 'simulated' ? 'Simulated Service Mode' : 'Remote API'}
-              </Badge>
+        <div className="flex items-center justify-between px-5 py-4">
+          <button
+            type="button"
+            onClick={() => setDiagnosticsOpen((o) => !o)}
+            className="flex flex-1 items-center gap-2.5 text-left"
+          >
+            {diagnosticsOpen ? (
+              <ChevronDown className="h-4 w-4 text-slate-500" />
+            ) : (
+              <ChevronRight className="h-4 w-4 text-slate-500" />
+            )}
+            <div>
+              <div className="text-[13px] font-semibold text-slate-900">
+                System &amp; Database Diagnostics
+              </div>
+              <div className="text-[12px] text-slate-500">
+                Backend connectivity, database path, deterministic engine
+                metadata, and policy fingerprint
+              </div>
             </div>
-          }
-        />
-        <div className="grid grid-cols-1 gap-4 p-4 md:grid-cols-3 text-[12px]">
-          <div className="rounded-md border border-slate-800 bg-[#0D1320] p-3">
-            <div className="text-[11px] text-slate-500">Application Build</div>
-            <div className="mt-1 font-mono text-slate-200">
-              INVARIA UI v0.1.0-demo
-            </div>
-            <div className="mt-1 text-[11px] text-slate-400">
-              AI Voice Agent Safety &amp; Invariant Verification · Trust every interaction.
-            </div>
-          </div>
+          </button>
 
-          <div className="rounded-md border border-slate-800 bg-[#0D1320] p-3">
-            <div className="text-[11px] text-slate-500">Active Data Source</div>
-            <div className="mt-1 font-mono text-indigo-300">{apiBaseUrl}</div>
-            <div className="mt-1 text-[11px] text-slate-400">
-              No live LLM, SIP telephony, or backend DB connected
-            </div>
-          </div>
-
-          <div className="rounded-md border border-slate-800 bg-[#0D1320] p-3">
-            <div className="text-[11px] text-slate-500">
-              Expected FastAPI Endpoints
-            </div>
-            <div className="mt-1 font-mono text-[11px] text-slate-300 space-y-0.5">
-              <div>GET /api/v1/overview?range=24h</div>
-              <div>GET /api/v1/conversations/:call_id</div>
-              <div>PATCH /api/v1/incidents/:incident_id</div>
-              <div>PATCH /api/v1/policies/:policy_id</div>
-            </div>
+          <div className="flex items-center gap-2.5">
+            <Badge tone={backendConnected ? 'success' : 'critical'} dot>
+              {backendConnected ? 'Connected' : 'Offline'}
+            </Badge>
+            <button
+              type="button"
+              onClick={() => void refreshAll()}
+              disabled={refreshing}
+              className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-3 py-1.5 text-[12px] font-medium text-slate-700 hover:bg-slate-50"
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`}
+              />
+              Test connection
+            </button>
           </div>
         </div>
+
+        {diagnosticsOpen && (
+          <div className="grid grid-cols-1 gap-5 border-t border-slate-200 bg-slate-50 p-5 text-[12px] md:grid-cols-2">
+            <dl className="space-y-2.5">
+              <div className="flex justify-between gap-3">
+                <dt className="text-slate-500">API Route</dt>
+                <dd className="font-mono text-slate-800">{apiBaseUrl}</dd>
+              </div>
+              <div className="flex justify-between gap-3">
+                <dt className="text-slate-500">Service Version</dt>
+                <dd className="font-mono text-slate-800">
+                  {systemStatus?.version ?? backendHealth?.version ?? '—'}
+                </dd>
+              </div>
+              <div className="flex justify-between gap-3">
+                <dt className="text-slate-500">Evaluation Mode</dt>
+                <dd className="font-mono text-slate-800">
+                  {systemStatus?.engineMode ?? backendHealth?.engine_mode ?? '—'}
+                </dd>
+              </div>
+              <div className="flex justify-between gap-3">
+                <dt className="text-slate-500">Policy Version / Fingerprint</dt>
+                <dd className="font-mono text-slate-800">
+                  {systemStatus
+                    ? `${systemStatus.policyVersion} · ${systemStatus.policyFingerprint}`
+                    : '—'}
+                </dd>
+              </div>
+            </dl>
+
+            <dl className="space-y-2.5">
+              <div className="flex justify-between gap-3">
+                <dt className="text-slate-500">SQLite Status</dt>
+                <dd className="font-mono text-slate-800">
+                  {systemStatus?.databaseStatus ?? 'Unavailable'}
+                </dd>
+              </div>
+              <div className="flex justify-between gap-3">
+                <dt className="shrink-0 text-slate-500">Database Path</dt>
+                <dd className="truncate font-mono text-slate-800">
+                  {systemStatus?.databasePath ?? '—'}
+                </dd>
+              </div>
+              <div className="flex justify-between gap-3">
+                <dt className="text-slate-500">Active / Registered Rules</dt>
+                <dd className="font-mono text-slate-800 tabular-nums">
+                  {systemStatus
+                    ? `${systemStatus.enabledRulesCount} / ${systemStatus.registeredRulesCount}`
+                    : '—'}
+                </dd>
+              </div>
+              <div className="flex justify-between gap-3">
+                <dt className="text-slate-500">Persisted Records</dt>
+                <dd className="font-mono text-slate-800 tabular-nums">
+                  {analyticsSummary
+                    ? `${analyticsSummary.totalConversations} audits · ${analyticsSummary.totalIncidents} incidents`
+                    : '—'}
+                </dd>
+              </div>
+            </dl>
+
+            {backendError && (
+              <div className="md:col-span-2 rounded border border-red-200 bg-red-50 px-3.5 py-2.5 text-red-700">
+                {backendError}
+              </div>
+            )}
+          </div>
+        )}
       </Card>
-    </form>
+    </div>
   );
 };

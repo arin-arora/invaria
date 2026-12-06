@@ -9,6 +9,7 @@ from app.schemas.policy import PolicyCategory, Severity
 
 ReviewStatus = Literal[
     'Open',
+    'Acknowledged',
     'Under Review',
     'Reviewed',
     'Resolved',

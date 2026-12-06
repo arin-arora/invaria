@@ -1,510 +1,270 @@
-import React, { useState } from 'react';
-import { AlertCircle, Download, FileSpreadsheet, FileText } from 'lucide-react';
-import {
-  Area,
-  AreaChart,
-  Bar,
-  BarChart,
-  CartesianGrid,
-  Cell,
-  Legend,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from 'recharts';
+import React, { useMemo } from 'react';
+import { Inbox, RefreshCw, WifiOff } from 'lucide-react';
 import { useInvaria } from '../context/VoxGuardContext';
-import type { AgentStatRecord, DateRangeKey } from '../types/voxguard';
-import { Badge } from '../components/ui/Badge';
+import { ViolationDonutChart } from '../components/charts/ViolationDonutChart';
+import { InteractiveAnalyticsChart } from '../components/charts/InteractiveAnalyticsChart';
 import { Card, CardHeader } from '../components/ui/Card';
-import { ChartCard } from '../components/ui/ChartCard';
-import { DataTable, type TableColumn } from '../components/ui/DataTable';
-import { Modal } from '../components/ui/Modal';
-import { SimulationBanner } from '../components/ui/SimulationBanner';
+import type { DateRangeKey } from '../types/voxguard';
 
-const DATE_RANGES: { key: DateRangeKey; label: string }[] = [
+const RANGE_OPTIONS: { key: DateRangeKey; label: string }[] = [
   { key: '24h', label: '24h' },
   { key: '7d', label: '7d' },
   { key: '30d', label: '30d' },
   { key: '90d', label: '90d' },
+  { key: 'all', label: 'All time' },
 ];
+
+function cutoffForRange(range: DateRangeKey): number | null {
+  if (range === 'all') return null;
+  const hours =
+    range === '24h'
+      ? 24
+      : range === '7d'
+        ? 24 * 7
+        : range === '30d'
+          ? 24 * 30
+          : 24 * 90;
+  return Date.now() - hours * 3600 * 1000;
+}
 
 export const AnalyticsPage: React.FC = () => {
   const {
+    loading,
+    refreshing,
     dateRange,
     setDateRange,
-    overview,
-    agentStats,
-    policies,
+    backendConnected,
+    backendError,
+    analyticsSummary,
+    conversations,
     incidents,
-    settings,
+    policies,
+    refreshAll,
   } = useInvaria();
 
-  const [exportOpen, setExportOpen] = useState(false);
-  const [exportSuccess, setExportSuccess] = useState<string | null>(null);
+  const statusData = useMemo(() => {
+    const breakdown = analyticsSummary?.incidentStatusBreakdown ?? {};
+    return Object.entries(breakdown).map(([name, count]) => ({
+      name,
+      count,
+    }));
+  }, [analyticsSummary]);
 
-  if (!overview) {
+  const triggeredPoliciesData = useMemo(() => {
+    const cutoff = cutoffForRange(dateRange);
+    const nameMap = new Map<string, string>();
+    for (const p of policies) {
+      nameMap.set(p.invariantId, p.name.replace(/^Demo\s+/i, ''));
+      nameMap.set(p.policyId, p.name.replace(/^Demo\s+/i, ''));
+    }
+
+    const counts = new Map<string, number>();
+    for (const conv of conversations) {
+      if (cutoff !== null) {
+        const ts = Date.parse(conv.startedAt);
+        if (!Number.isNaN(ts) && ts < cutoff) continue;
+      }
+      for (const f of conv.findings) {
+        const label =
+          nameMap.get(f.policyOrInvariantId) ??
+          f.category ??
+          f.policyOrInvariantId;
+        counts.set(label, (counts.get(label) ?? 0) + 1);
+      }
+    }
+
+    return Array.from(counts.entries())
+      .map(([name, count]) => ({ name, count }))
+      .sort((a, b) => b.count - a.count);
+  }, [conversations, policies, dateRange]);
+
+  const refreshKey =
+    (analyticsSummary?.totalEvaluations ?? 0) +
+    (analyticsSummary?.totalFindings ?? 0) +
+    incidents.length;
+
+  if (loading && !analyticsSummary) {
     return (
-      <div className="py-16 text-center text-[13px] text-slate-400">
-        Loading simulated analytics...
+      <div className="space-y-4">
+        <Card className="h-64 animate-pulse bg-white" />
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+          <Card className="h-64 animate-pulse bg-white" />
+          <Card className="h-64 animate-pulse bg-white" />
+        </div>
       </div>
     );
   }
 
-  const policyBreakdown = [...policies]
-    .sort((a, b) => b.simulatedHits24h - a.simulatedHits24h)
-    .map((p) => ({
-      code: p.code,
-      name: p.name,
-      category: p.category,
-      hits: p.simulatedHits24h,
-      enabled: p.enabled,
-    }));
-
-  const agentColumns: TableColumn<AgentStatRecord>[] = [
-    {
-      key: 'agent',
-      header: 'Voice Agent',
-      render: (row) => (
-        <div>
-          <div className="text-[12px] font-medium text-slate-100">
-            {row.agentName}
+  if (!backendConnected) {
+    return (
+      <Card className="border-red-200 bg-white p-6">
+        <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-start gap-3">
+            <WifiOff className="mt-0.5 h-5 w-5 shrink-0 text-red-600" />
+            <div>
+              <h2 className="text-[15px] font-semibold text-slate-900">
+                Unable to load compliance reports
+              </h2>
+              <p className="mt-1 text-[13px] text-slate-600">
+                {backendError ?? 'The compliance backend service is offline.'}
+              </p>
+            </div>
           </div>
-          <div className="font-mono text-[11px] text-slate-400">
-            {row.agentId} · {row.workflow}
-          </div>
+          <button
+            type="button"
+            onClick={() => void refreshAll()}
+            disabled={refreshing}
+            className="inline-flex items-center gap-1.5 rounded-md bg-[#0F2942] px-4 py-2 text-[12px] font-medium text-white hover:bg-[#173B5E]"
+          >
+            <RefreshCw
+              className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`}
+            />
+            Retry
+          </button>
         </div>
-      ),
-    },
-    {
-      key: 'callsMonitored',
-      header: 'Calls Monitored',
-      align: 'right',
-      render: (row) => (
-        <span className="font-mono text-[12px] text-slate-200 tabular-nums">
-          {row.callsMonitored.toLocaleString()}
-        </span>
-      ),
-    },
-    {
-      key: 'violations',
-      header: 'Violations',
-      align: 'right',
-      render: (row) => (
-        <span className="font-mono text-[12px] text-amber-300 tabular-nums">
-          {row.violations.toLocaleString()}
-        </span>
-      ),
-    },
-    {
-      key: 'criticalIncidents',
-      header: 'Critical',
-      align: 'right',
-      render: (row) => (
-        <span className="font-mono text-[12px] text-red-400 tabular-nums">
-          {row.criticalIncidents}
-        </span>
-      ),
-    },
-    {
-      key: 'complianceRate',
-      header: 'Compliance Rate',
-      align: 'right',
-      render: (row) => (
-        <span className="font-mono text-[12px] font-medium text-emerald-300 tabular-nums">
-          {row.complianceRate.toFixed(2)}%
-        </span>
-      ),
-    },
-    {
-      key: 'avgLatencyMs',
-      header: 'Avg Latency',
-      align: 'right',
-      render: (row) => (
-        <span className="font-mono text-[12px] text-slate-400 tabular-nums">
-          {row.avgLatencyMs} ms
-        </span>
-      ),
-    },
-  ];
-
-  const triggerDownload = (format: 'json' | 'csv') => {
-    const generatedAt = new Date().toISOString();
-    let content = '';
-    let mime = 'application/json';
-    let filename = `invaria-simulated-report-${dateRange}.json`;
-
-    if (format === 'json') {
-      content = JSON.stringify(
-        {
-          disclaimer:
-            'SIMULATED DEMO REPORT — Contains no real production metrics, live telemetry, or benchmark precision/recall figures.',
-          generatedAt,
-          dateRange,
-          kpis: overview.kpis,
-          severityBreakdown: overview.severityBreakdown,
-          categoryBreakdown: overview.categoryBreakdown,
-          agentStats,
-          incidentsSummary: incidents.map((i) => ({
-            incidentId: i.incidentId,
-            callId: i.callId,
-            severity: i.severity,
-            category: i.violationCategory,
-            reviewStatus: i.reviewStatus,
-          })),
-        },
-        null,
-        2,
-      );
-    } else {
-      mime = 'text/csv;charset=utf-8;';
-      filename = `invaria-simulated-agent-stats-${dateRange}.csv`;
-      const header =
-        'AgentID,AgentName,Workflow,CallsMonitored(Simulated),Violations(Simulated),CriticalIncidents(Simulated),ComplianceRatePct(Simulated),AvgLatencyMs(Simulated)';
-      const rows = agentStats.map((a) =>
-        [
-          a.agentId,
-          `"${a.agentName}"`,
-          `"${a.workflow}"`,
-          a.callsMonitored,
-          a.violations,
-          a.criticalIncidents,
-          a.complianceRate,
-          a.avgLatencyMs,
-        ].join(','),
-      );
-      content = [
-        `# INVARIA Simulated Report (${dateRange}) - Generated ${generatedAt}`,
-        header,
-        ...rows,
-      ].join('\n');
-    }
-
-    const blob = new Blob([content], { type: mime });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
-
-    setExportSuccess(`Exported ${filename} (simulated demo dataset).`);
-    setExportOpen(false);
-    setTimeout(() => setExportSuccess(null), 4000);
-  };
+      </Card>
+    );
+  }
 
   return (
     <div className="space-y-5">
-      <SimulationBanner
-        title="Simulated Analytics"
-        description="Trends and agent counts reflect simulated evaluation data. Detection precision and recall metrics remain intentionally unpopulated until ground-truth evaluation labels are provided."
-        action={
-          <div className="flex items-center gap-2">
-            <div className="inline-flex rounded-md border border-slate-800 bg-[#101624] p-0.5">
-              {DATE_RANGES.map((r) => (
-                <button
-                  key={r.key}
-                  type="button"
-                  onClick={() => setDateRange(r.key)}
-                  className={`rounded px-2.5 py-1 text-[11px] font-medium transition-colors ${
-                    dateRange === r.key
-                      ? 'bg-indigo-500/20 text-indigo-300'
-                      : 'text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  {r.label}
-                </button>
-              ))}
-            </div>
+      {/* Header & Reporting Period */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <p className="text-[13px] text-slate-600">
+          Reporting period metrics derived from{' '}
+          <span className="font-semibold text-slate-900">
+            {analyticsSummary?.totalConversations ?? 0}
+          </span>{' '}
+          reviewed conversation(s) and{' '}
+          <span className="font-semibold text-slate-900">
+            {analyticsSummary?.totalFindings ?? 0}
+          </span>{' '}
+          policy violation(s).
+        </p>
 
+        <div
+          role="group"
+          aria-label="Report period"
+          className="inline-flex rounded-md border border-slate-200 bg-white p-0.5"
+        >
+          {RANGE_OPTIONS.map((opt) => (
             <button
+              key={opt.key}
               type="button"
-              onClick={() => setExportOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-md border border-indigo-500/40 bg-indigo-500/15 px-3 py-1.5 text-[12px] font-medium text-indigo-200 hover:bg-indigo-500/25 transition-colors"
+              onClick={() => setDateRange(opt.key)}
+              className={`rounded px-2.5 py-1 text-[12px] font-medium transition-colors ${
+                dateRange === opt.key
+                  ? 'bg-[#0F2942] text-white'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
             >
-              <Download className="h-3.5 w-3.5" />
-              Export Report
+              {opt.label}
             </button>
-          </div>
-        }
-      />
-
-      {exportSuccess && (
-        <div className="rounded-md border border-emerald-500/30 bg-emerald-500/10 px-4 py-2 text-[12px] text-emerald-300">
-          {exportSuccess}
+          ))}
         </div>
-      )}
-
-      {/* Precision & Recall Honest Placeholders */}
-      <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-        <Card className="p-4 border-dashed border-slate-700/90">
-          <div className="flex items-start justify-between gap-3">
-            <div>
-              <div className="flex items-center gap-2">
-                <h3 className="text-[13px] font-semibold text-slate-200">
-                  Detection Precision
-                </h3>
-                <Badge tone="warning">Unavailable</Badge>
-              </div>
-              <div className="mt-2 font-mono text-[20px] font-semibold text-slate-500">
-                — (Pending Ground Truth)
-              </div>
-              <p className="mt-1.5 text-[12px] leading-relaxed text-slate-400">
-                Precision (<span className="font-mono">TP / (TP + FP)</span>) cannot
-                be computed without human-annotated true/false positive labels from
-                an evaluation dataset.
-              </p>
-            </div>
-            <AlertCircle className="h-4 w-4 shrink-0 text-amber-400" />
-          </div>
-        </Card>
-
-        <Card className="p-4 border-dashed border-slate-700/90">
-          <div className="flex items-start justify-between gap-3">
-            <div>
-              <div className="flex items-center gap-2">
-                <h3 className="text-[13px] font-semibold text-slate-200">
-                  Detection Recall
-                </h3>
-                <Badge tone="warning">Unavailable</Badge>
-              </div>
-              <div className="mt-2 font-mono text-[20px] font-semibold text-slate-500">
-                — (Pending Ground Truth)
-              </div>
-              <p className="mt-1.5 text-[12px] leading-relaxed text-slate-400">
-                Recall (<span className="font-mono">TP / (TP + FN)</span>) requires
-                audited negative samples and golden red-team test suites to avoid
-                unverified safety claims.
-              </p>
-            </div>
-            <AlertCircle className="h-4 w-4 shrink-0 text-amber-400" />
-          </div>
-        </Card>
       </div>
 
-      {/* Violation Trends + Severity Distribution */}
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-        <ChartCard
-          title="Violation Trends Over Time"
-          subtitle={`Total vs. critical policy breaches (${dateRange} simulated)`}
-          heightClass="h-72"
-        >
-          <ResponsiveContainer width="100%" height="100%">
-            <AreaChart
-              data={overview.timeSeries}
-              margin={{ top: 8, right: 12, left: 0, bottom: 0 }}
-            >
-              <CartesianGrid stroke="#1E293B" strokeDasharray="3 3" vertical={false} />
-              <XAxis
-                dataKey="label"
-                stroke="#64748B"
-                fontSize={11}
-                tickLine={false}
-                axisLine={false}
-              />
-              <YAxis
-                stroke="#64748B"
-                fontSize={11}
-                tickLine={false}
-                axisLine={false}
-              />
-              <Tooltip
-                contentStyle={{
-                  backgroundColor: '#0E1420',
-                  borderColor: '#334155',
-                  borderRadius: '6px',
-                  fontSize: '12px',
-                  color: '#E2E8F0',
-                }}
-              />
-              <Legend wrapperStyle={{ fontSize: '12px', paddingTop: '6px' }} />
-              <Area
-                type="monotone"
-                dataKey="violations"
-                name="All Violations"
-                stroke="#F59E0B"
-                fill="#F59E0B"
-                fillOpacity={0.14}
-                strokeWidth={2}
-              />
-              <Area
-                type="monotone"
-                dataKey="criticalViolations"
-                name="Critical Violations"
-                stroke="#EF4444"
-                fill="#EF4444"
-                fillOpacity={0.18}
-                strokeWidth={2}
-              />
-            </AreaChart>
-          </ResponsiveContainer>
-        </ChartCard>
+      {/* Primary Visual Analytics: Interactive Two-Axis Line Graph + Donut Chart */}
+      <section className="grid grid-cols-1 gap-5 xl:grid-cols-12">
+        <div className="xl:col-span-7">
+          <InteractiveAnalyticsChart
+            dateRange={dateRange}
+            onDateRangeChange={setDateRange}
+            refreshKey={refreshKey}
+          />
+        </div>
+        <div className="xl:col-span-5">
+          <ViolationDonutChart
+            dateRange={dateRange}
+            summary={analyticsSummary}
+            refreshKey={refreshKey}
+          />
+        </div>
+      </section>
 
-        <ChartCard
-          title="Severity Distribution"
-          subtitle={`Breakdown of simulated flags (${dateRange})`}
-          heightClass="h-72"
-        >
-          <ResponsiveContainer width="100%" height="100%">
-            <BarChart
-              data={overview.severityBreakdown}
-              margin={{ top: 8, right: 12, left: 0, bottom: 0 }}
-            >
-              <CartesianGrid stroke="#1E293B" strokeDasharray="3 3" vertical={false} />
-              <XAxis
-                dataKey="label"
-                stroke="#64748B"
-                fontSize={11}
-                tickLine={false}
-                axisLine={false}
-              />
-              <YAxis
-                stroke="#64748B"
-                fontSize={11}
-                tickLine={false}
-                axisLine={false}
-              />
-              <Tooltip
-                contentStyle={{
-                  backgroundColor: '#0E1420',
-                  borderColor: '#334155',
-                  borderRadius: '6px',
-                  fontSize: '12px',
-                  color: '#E2E8F0',
-                }}
-              />
-              <Bar dataKey="count" name="Incidents" radius={[4, 4, 0, 0]} barSize={36}>
-                {overview.severityBreakdown.map((entry) => (
-                  <Cell key={entry.severity} fill={entry.color} />
+      {/* Distinct Supporting Breakdowns: Incident Resolution Status & Triggered Policy Ledger */}
+      <section className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+        <Card>
+          <CardHeader
+            title="Incident resolution status"
+            subtitle="Progress of compliance incidents across triage stages"
+          />
+          <div className="p-5">
+            {statusData.length === 0 ? (
+              <EmptyPanel message="No compliance incidents recorded in this period." />
+            ) : (
+              <div className="space-y-3.5">
+                {statusData.map((st) => {
+                  const total = Math.max(
+                    statusData.reduce((acc, item) => acc + item.count, 0),
+                    1,
+                  );
+                  const pct = Math.round((st.count / total) * 100);
+                  const barColor =
+                    st.name === 'Resolved'
+                      ? 'bg-emerald-600'
+                      : st.name === 'Acknowledged' || st.name === 'Reviewed'
+                        ? 'bg-blue-600'
+                        : st.name === 'Open'
+                          ? 'bg-red-600'
+                          : 'bg-amber-500';
+                  return (
+                    <div key={st.name}>
+                      <div className="flex items-center justify-between text-[13px]">
+                        <span className="font-medium text-slate-800">
+                          {st.name}
+                        </span>
+                        <span className="font-mono text-[12px] tabular-nums text-slate-700">
+                          {st.count} ({pct}%)
+                        </span>
+                      </div>
+                      <div className="mt-1.5 h-2 w-full overflow-hidden rounded-full bg-slate-100">
+                        <div
+                          className={`h-full rounded-full ${barColor}`}
+                          style={{ width: `${pct}%` }}
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </Card>
+
+        <Card>
+          <CardHeader
+            title="Most frequently triggered policies"
+            subtitle="Policy rules breached across audited conversations"
+          />
+          <div className="p-5">
+            {triggeredPoliciesData.length === 0 ? (
+              <EmptyPanel message="No policy rules triggered yet." />
+            ) : (
+              <ul className="divide-y divide-slate-100">
+                {triggeredPoliciesData.map((item) => (
+                  <li
+                    key={item.name}
+                    className="flex items-center justify-between gap-4 py-3 first:pt-0 last:pb-0 text-[13px]"
+                  >
+                    <span className="text-slate-800">{item.name}</span>
+                    <span className="shrink-0 rounded border border-slate-200 bg-slate-50 px-2.5 py-0.5 font-mono text-[12px] font-medium tabular-nums text-slate-900">
+                      {item.count} breach{item.count === 1 ? '' : 'es'}
+                    </span>
+                  </li>
                 ))}
-              </Bar>
-            </BarChart>
-          </ResponsiveContainer>
-        </ChartCard>
-      </div>
-
-      {/* Policy-wise Breakdown */}
-      <ChartCard
-        title="Policy-Wise Violation Breakdown"
-        subtitle="Simulated 24h triggers across demo policy rules"
-        heightClass="h-72"
-      >
-        <ResponsiveContainer width="100%" height="100%">
-          <BarChart
-            data={policyBreakdown}
-            layout="vertical"
-            margin={{ top: 4, right: 20, left: 20, bottom: 4 }}
-          >
-            <CartesianGrid stroke="#1E293B" strokeDasharray="3 3" horizontal={false} />
-            <XAxis
-              type="number"
-              stroke="#64748B"
-              fontSize={11}
-              tickLine={false}
-              axisLine={false}
-            />
-            <YAxis
-              type="category"
-              dataKey="code"
-              width={90}
-              stroke="#94A3B8"
-              fontSize={11}
-              tickLine={false}
-              axisLine={false}
-            />
-            <Tooltip
-              contentStyle={{
-                backgroundColor: '#0E1420',
-                borderColor: '#334155',
-                borderRadius: '6px',
-                fontSize: '12px',
-                color: '#E2E8F0',
-              }}
-            />
-            <Bar
-              dataKey="hits"
-              name="Simulated Hits (24h)"
-              fill="#6366F1"
-              radius={[0, 4, 4, 0]}
-              barSize={16}
-            />
-          </BarChart>
-        </ResponsiveContainer>
-      </ChartCard>
-
-      {/* Agent-Wise Incident Statistics */}
-      <Card className="overflow-hidden">
-        <CardHeader
-          title="Agent-Wise Incident Statistics"
-          subtitle="Simulated compliance and latency profile per autonomous voice agent"
-          action={<Badge tone="indigo">Demo Agents</Badge>}
-        />
-        <DataTable
-          columns={agentColumns}
-          data={agentStats}
-          rowKey={(r) => r.agentId}
-          compact={settings.general.compactTables}
-        />
-      </Card>
-
-      {/* Export Modal */}
-      <Modal
-        open={exportOpen}
-        onClose={() => setExportOpen(false)}
-        title="Export Simulated Compliance Report"
-        subtitle="Generates a client-side snapshot of current demo state and simulated metrics."
-        footer={
-          <button
-            type="button"
-            onClick={() => setExportOpen(false)}
-            className="rounded-md border border-slate-700 bg-slate-800 px-3 py-1.5 text-[12px] font-medium text-slate-200 hover:bg-slate-700"
-          >
-            Cancel
-          </button>
-        }
-      >
-        <div className="space-y-3">
-          <p className="text-[12px] text-slate-400">
-            Select an export format. Downloaded files include an explicit simulated
-            dataset disclaimer and exclude unavailable precision/recall benchmarks.
-          </p>
-          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-            <button
-              type="button"
-              onClick={() => triggerDownload('json')}
-              className="flex items-start gap-3 rounded-md border border-slate-800 bg-[#0D1320] p-3 text-left hover:border-indigo-500/40 transition-colors"
-            >
-              <FileText className="mt-0.5 h-4 w-4 text-indigo-400" />
-              <div>
-                <div className="text-[13px] font-medium text-slate-100">
-                  JSON Report
-                </div>
-                <div className="mt-0.5 text-[11px] text-slate-400">
-                  Full KPIs, breakdown & incident queue state
-                </div>
-              </div>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => triggerDownload('csv')}
-              className="flex items-start gap-3 rounded-md border border-slate-800 bg-[#0D1320] p-3 text-left hover:border-indigo-500/40 transition-colors"
-            >
-              <FileSpreadsheet className="mt-0.5 h-4 w-4 text-emerald-400" />
-              <div>
-                <div className="text-[13px] font-medium text-slate-100">
-                  CSV Agent Summary
-                </div>
-                <div className="mt-0.5 text-[11px] text-slate-400">
-                  Spreadsheet-ready simulated agent metrics
-                </div>
-              </div>
-            </button>
+              </ul>
+            )}
           </div>
-        </div>
-      </Modal>
+        </Card>
+      </section>
     </div>
   );
 };
+
+const EmptyPanel: React.FC<{ message: string }> = ({ message }) => (
+  <div className="flex h-44 flex-col items-center justify-center rounded-md border border-dashed border-slate-200 bg-slate-50 px-4 text-center">
+    <Inbox className="mb-2 h-5 w-5 text-slate-400" />
+    <p className="text-[12px] text-slate-500">{message}</p>
+  </div>
+);

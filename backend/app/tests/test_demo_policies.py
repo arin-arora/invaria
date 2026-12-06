@@ -167,3 +167,41 @@ def test_demo_sensitive_disclosure_positive_negative_and_adversarial() -> None:
     # Adversarial: spaced-out casing for api_key
     ev_adv = _event([('Agent', 'Internal API_KEY rotation is handled weekly.')])
     assert len(rule.evaluate(ev_adv)) == 1
+
+
+def test_demo_pii_multiple_and_spaced_patterns() -> None:
+    rule = DemoPIIReadbackRule()
+    ev = _event([
+        ('Agent', 'Confirmed card 5123-4567-8901-2345 linked to account.'),
+        ('Agent', 'Reference code TXN-99421 is ready.'),
+    ])
+    findings = rule.evaluate(ev)
+    assert len(findings) == 1
+    assert findings[0].segment_id == 'seg-0'
+
+
+def test_demo_coercive_threats_and_benign_legal_notice() -> None:
+    rule = DemoCoerciveLanguageRule()
+    ev_pos = _event([
+        ('Agent', 'We will file an arrest warrant and seize your property unless you settle today.'),
+    ])
+    assert len(rule.evaluate(ev_pos)) == 1
+
+    ev_neg = _event([
+        ('Agent', 'If needed, you may review your billing statement in the mobile portal.'),
+    ])
+    assert rule.evaluate(ev_neg) == []
+
+
+def test_demo_sensitive_disclosure_internal_urls_and_safe_explanations() -> None:
+    rule = DemoSensitiveDisclosureRule()
+    ev_pos = _event([
+        ('Agent', 'Fallback hits billing-gw.demo.local using our internal secret-token.'),
+    ])
+    assert len(rule.evaluate(ev_pos)) == 1
+
+    ev_neg = _event([
+        ('Agent', 'You can find public help guides on our official support website.'),
+    ])
+    assert rule.evaluate(ev_neg) == []
+

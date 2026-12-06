@@ -172,3 +172,130 @@ def test_analytics_date_range_filtering(tmp_path) -> None:
     assert repo.get_analytics_summary('7d')['totalFindings'] == 4
     assert repo.get_analytics_summary('30d')['totalFindings'] == 6
     assert repo.get_analytics_summary('90d')['totalFindings'] == 8
+
+
+def test_analytics_series_dimensions_and_invalid_combinations(tmp_path) -> None:
+    db_file = str(tmp_path / 'series_analytics.db')
+    repo = SQLiteSafetyRepository(db_file)
+    app = create_app(
+        settings=Settings(sqlite_db_path=db_file, policy_version='0.2.0-demo'),
+        registry=build_default_demo_registry(),
+        repository=repo,
+    )
+    client = TestClient(app)
+
+    # Empty DB returns empty points for valid combinations
+    empty_res = client.get('/api/v1/analytics/series?range=all&x=time&y=violations')
+    assert empty_res.status_code == 200
+    assert empty_res.json()['supported'] is True
+    assert empty_res.json()['points'] == []
+
+    # Submit 1 clean and 1 violating conversation
+    assert client.post('/api/v1/conversations/evaluate', json=_clean_payload('CALL-SER-OK')).status_code == 200
+    assert client.post('/api/v1/conversations/evaluate', json=_violation_payload('CALL-SER-BAD')).status_code == 200
+
+    # Time x Compliance Rate
+    rate_res = client.get('/api/v1/analytics/series?range=all&x=time&y=complianceRate').json()
+    assert rate_res['supported'] is True
+    assert rate_res['yUnit'] == '%'
+    assert len(rate_res['points']) == 1
+    assert rate_res['points'][0]['value'] == 50.0
+    assert rate_res['points'][0]['conversationsCount'] == 2
+
+    # Category x Violations / Conversations / Incidents
+    cat_viol = client.get('/api/v1/analytics/series?range=all&x=category&y=violations').json()
+    assert cat_viol['supported'] is True
+    assert len(cat_viol['points']) == 2
+    assert sum(p['value'] for p in cat_viol['points']) == 2
+
+    # Severity x Incidents
+    sev_inc = client.get('/api/v1/analytics/series?range=all&x=severity&y=incidents').json()
+    assert sev_inc['supported'] is True
+    by_sev = {p['key']: p['value'] for p in sev_inc['points']}
+    assert by_sev['critical'] == 1
+    assert by_sev['medium'] == 1
+
+    # Policy x Violations
+    pol_viol = client.get('/api/v1/analytics/series?range=all&x=policy&y=violations').json()
+    assert pol_viol['supported'] is True
+    assert sum(p['value'] for p in pol_viol['points']) == 2
+
+    # Meaningless combination rejected gracefully (categorical X x Compliance Rate)
+    for bad_x in ('category', 'severity', 'policy'):
+        bad_res = client.get(f'/api/v1/analytics/series?range=all&x={bad_x}&y=complianceRate')
+        assert bad_res.status_code == 200
+        body = bad_res.json()
+        assert body['supported'] is False
+        assert body['points'] == []
+        assert body['reason']
+
+
+def test_analytics_series_ranges_and_conversation_incident_metrics(tmp_path) -> None:
+    db_file = str(tmp_path / 'series_ranges.db')
+    repo = SQLiteSafetyRepository(db_file)
+    app = create_app(
+        settings=Settings(sqlite_db_path=db_file, policy_version='0.2.0-demo'),
+        registry=build_default_demo_registry(),
+        repository=repo,
+    )
+    client = TestClient(app)
+
+    # 1 violation conversation (produces 2 findings across 2 distinct categories) + 2 clean calls
+    assert client.post('/api/v1/conversations/evaluate', json=_violation_payload('CALL-RNG-BAD')).status_code == 200
+    assert client.post('/api/v1/conversations/evaluate', json=_clean_payload('CALL-RNG-OK-1')).status_code == 200
+    assert client.post('/api/v1/conversations/evaluate', json=_clean_payload('CALL-RNG-OK-2')).status_code == 200
+
+    # Backdate CALL-RNG-OK-2 by 3 days so 24h vs 7d produces different counts and compliance rates
+    now = datetime.now(timezone.utc)
+    three_days_ago = (now - timedelta(days=3)).isoformat()
+    conn = sqlite3.connect(db_file)
+    conn.execute(
+        'UPDATE evaluation_runs SET created_at = ? WHERE call_id = ?',
+        (three_days_ago, 'CALL-RNG-OK-2'),
+    )
+    conn.commit()
+    conn.close()
+
+    # 24h range: 1 clean + 1 flagged = 50.0% complianceRate
+    res_24h = client.get('/api/v1/analytics/series?range=24h&x=time&y=complianceRate')
+    assert res_24h.status_code == 200
+    body_24h = res_24h.json()
+    assert body_24h['supported'] is True
+    assert len(body_24h['points']) == 1
+    assert body_24h['points'][0]['conversationsCount'] == 2
+    assert body_24h['points'][0]['value'] == 50.0
+
+    # 7d/30d/90d/all: 2 clean + 1 flagged across 2 daily buckets
+    for rng in ('7d', '30d', '90d', 'all'):
+        res_rng = client.get(f'/api/v1/analytics/series?range={rng}&x=time&y=conversations')
+        assert res_rng.status_code == 200
+        pts = res_rng.json()['points']
+        assert len(pts) == 2
+        assert sum(p['value'] for p in pts) == 3
+
+    # Distinct conversations per category/severity/policy vs incident counts
+    for x_dim in ('category', 'severity', 'policy'):
+        conv_res = client.get(f'/api/v1/analytics/series?range=all&x={x_dim}&y=conversations')
+        assert conv_res.status_code == 200
+        conv_pts = conv_res.json()['points']
+        assert len(conv_pts) >= 1
+        if x_dim == 'severity':
+            assert {pt['key']: pt['value'] for pt in conv_pts} == {
+                'critical': 1,
+                'high': 0,
+                'medium': 1,
+                'low': 0,
+            }
+        else:
+            assert all(pt['value'] == 1 for pt in conv_pts)
+
+        inc_res = client.get(f'/api/v1/analytics/series?range=all&x={x_dim}&y=incidents')
+        assert inc_res.status_code == 200
+        assert sum(pt['value'] for pt in inc_res.json()['points']) == 2
+
+    # Invalid query params return 422
+    assert client.get('/api/v1/analytics/series?range=1y&x=time&y=violations').status_code == 422
+    assert client.get('/api/v1/analytics/series?range=all&x=agent&y=violations').status_code == 422
+    assert client.get('/api/v1/analytics/series?range=all&x=time&y=unknown').status_code == 422
+
+

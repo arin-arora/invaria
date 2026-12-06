@@ -1,18 +1,7 @@
 import React from 'react';
-import type {
-  ReviewStatus,
-  RiskLevel,
-  SessionStatus,
-  Severity,
-} from '../../types/voxguard';
+import type { ReviewStatus, Severity } from '../../types/voxguard';
 
-export type BadgeTone =
-  | 'neutral'
-  | 'indigo'
-  | 'success'
-  | 'warning'
-  | 'orange'
-  | 'critical';
+export type BadgeTone = 'neutral' | 'info' | 'success' | 'warning' | 'critical';
 
 interface BadgeProps {
   children: React.ReactNode;
@@ -22,21 +11,19 @@ interface BadgeProps {
 }
 
 const TONE_CLASSES: Record<BadgeTone, string> = {
-  neutral: 'border-slate-700/70 bg-slate-800/70 text-slate-300',
-  indigo: 'border-indigo-500/30 bg-indigo-500/10 text-indigo-300',
-  success: 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300',
-  warning: 'border-amber-500/30 bg-amber-500/10 text-amber-300',
-  orange: 'border-orange-500/30 bg-orange-500/10 text-orange-300',
-  critical: 'border-red-500/30 bg-red-500/10 text-red-300',
+  neutral: 'border-slate-200 bg-slate-100 text-slate-700',
+  info: 'border-blue-200 bg-blue-50 text-blue-800',
+  success: 'border-emerald-200 bg-emerald-50 text-emerald-800',
+  warning: 'border-amber-200 bg-amber-50 text-amber-800',
+  critical: 'border-red-200 bg-red-50 text-red-800',
 };
 
 const DOT_CLASSES: Record<BadgeTone, string> = {
-  neutral: 'bg-slate-400',
-  indigo: 'bg-indigo-400',
-  success: 'bg-emerald-400',
-  warning: 'bg-amber-400',
-  orange: 'bg-orange-400',
-  critical: 'bg-red-400',
+  neutral: 'bg-slate-500',
+  info: 'bg-blue-600',
+  success: 'bg-emerald-600',
+  warning: 'bg-amber-600',
+  critical: 'bg-red-600',
 };
 
 export const Badge: React.FC<BadgeProps> = ({
@@ -61,13 +48,17 @@ export const SeverityBadge: React.FC<{ severity: Severity | 'none' }> = ({
   severity,
 }) => {
   if (severity === 'none') {
-    return <Badge tone="success">No Violations</Badge>;
+    return (
+      <Badge tone="success" dot>
+        Compliant
+      </Badge>
+    );
   }
   const map: Record<Severity, { tone: BadgeTone; label: string }> = {
     critical: { tone: 'critical', label: 'Critical' },
-    high: { tone: 'orange', label: 'High' },
+    high: { tone: 'warning', label: 'High' },
     medium: { tone: 'warning', label: 'Medium' },
-    low: { tone: 'indigo', label: 'Low' },
+    low: { tone: 'neutral', label: 'Low' },
   };
   const cfg = map[severity];
   return (
@@ -77,49 +68,44 @@ export const SeverityBadge: React.FC<{ severity: Severity | 'none' }> = ({
   );
 };
 
-export const RiskBadge: React.FC<{ risk: RiskLevel }> = ({ risk }) => {
-  const map: Record<RiskLevel, BadgeTone> = {
-    Critical: 'critical',
-    High: 'orange',
-    Medium: 'warning',
-    Low: 'success',
-  };
-  return (
-    <Badge tone={map[risk]} dot>
-      {risk}
-    </Badge>
-  );
-};
-
-export const SessionStatusBadge: React.FC<{ status: SessionStatus }> = ({
-  status,
-}) => {
-  const map: Record<SessionStatus, BadgeTone> = {
-    Processing: 'indigo',
-    Completed: 'success',
-    Flagged: 'critical',
-    'Requires Review': 'warning',
-  };
-  return (
-    <Badge tone={map[status]} dot>
-      {status}
-    </Badge>
-  );
-};
-
 export const ReviewStatusBadge: React.FC<{ status: ReviewStatus }> = ({
   status,
 }) => {
   const map: Record<ReviewStatus, BadgeTone> = {
     Open: 'critical',
+    Acknowledged: 'info',
     'Under Review': 'warning',
-    Reviewed: 'indigo',
+    Reviewed: 'info',
     Resolved: 'success',
-    Escalated: 'orange',
+    Escalated: 'warning',
   };
   return (
     <Badge tone={map[status]} dot>
       {status}
+    </Badge>
+  );
+};
+
+export const AuditResultBadge: React.FC<{
+  complianceStatus: 'Compliant' | 'Flagged' | 'Violation Confirmed';
+}> = ({ complianceStatus }) => {
+  if (complianceStatus === 'Compliant') {
+    return (
+      <Badge tone="success" dot>
+        Compliant
+      </Badge>
+    );
+  }
+  if (complianceStatus === 'Flagged') {
+    return (
+      <Badge tone="warning" dot>
+        Flagged
+      </Badge>
+    );
+  }
+  return (
+    <Badge tone="critical" dot>
+      Breach Confirmed
     </Badge>
   );
 };

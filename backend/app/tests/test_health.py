@@ -21,7 +21,7 @@ def test_health_root_endpoint() -> None:
 
     assert payload['status'] == 'ok'
     assert payload['engine_mode'] == 'deterministic'
-    assert payload['registered_invariants_count'] == 5
+    assert payload['registered_invariants_count'] == 6
     assert payload['policy_version'] == '0.2.0-demo'
     assert 'timestamp' in payload
 

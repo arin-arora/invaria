@@ -1,19 +1,23 @@
 from __future__ import annotations
 
+import logging
 from typing import Optional
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request, status
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
-from app.api.routes import analytics, conversations, health, incidents
+from app.api.routes import analytics, conversations, health, incidents, policies, system
 from app.core.config import Settings, get_settings
 from app.engine.invariant_registry import InvariantRegistry
 from app.engine.rules.demo_policies import build_default_demo_registry
 from app.engine.safety_engine import SafetyEngine
-from app.repositories.base import SafetyRepository
+from app.repositories.base import RepositoryError, SafetyRepository
 from app.repositories.sqlite_repository import SQLiteSafetyRepository
 from app.services.incident_service import IncidentService
 from app.services.ingestion_service import IngestionService
+
+logger = logging.getLogger('invaria.api')
 
 
 def create_app(
@@ -68,6 +72,32 @@ def create_app(
     application.include_router(conversations.router, prefix=cfg.api_v1_prefix)
     application.include_router(incidents.router, prefix=cfg.api_v1_prefix)
     application.include_router(analytics.router, prefix=cfg.api_v1_prefix)
+    application.include_router(policies.router, prefix=cfg.api_v1_prefix)
+    application.include_router(system.router, prefix=cfg.api_v1_prefix)
+
+    @application.exception_handler(RepositoryError)
+    async def repository_error_handler(
+        request: Request, exc: RepositoryError
+    ) -> JSONResponse:
+        logger.exception(
+            'Repository error handling %s %s', request.method, request.url.path
+        )
+        return JSONResponse(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            content={'detail': 'Database operation failed. Check backend logs.'},
+        )
+
+    @application.exception_handler(Exception)
+    async def unhandled_exception_handler(
+        request: Request, exc: Exception
+    ) -> JSONResponse:
+        logger.exception(
+            'Unhandled backend error handling %s %s', request.method, request.url.path
+        )
+        return JSONResponse(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            content={'detail': 'Internal backend server error.'},
+        )
 
     return application
 

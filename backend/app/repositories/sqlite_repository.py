@@ -114,7 +114,7 @@ class SQLiteSafetyRepository(SafetyRepository):
                     detection_timestamp TEXT NOT NULL,
                     agent_id TEXT NOT NULL,
                     agent_name TEXT NOT NULL,
-                    review_status TEXT NOT NULL CHECK (review_status IN ('Open', 'Under Review', 'Reviewed', 'Resolved', 'Escalated')),
+                    review_status TEXT NOT NULL CHECK (review_status IN ('Open', 'Acknowledged', 'Under Review', 'Reviewed', 'Resolved', 'Escalated')),
                     evidence TEXT NOT NULL,
                     detection_explanation TEXT NOT NULL,
                     recommended_action TEXT NOT NULL,
@@ -138,9 +138,61 @@ class SQLiteSafetyRepository(SafetyRepository):
                 CREATE INDEX IF NOT EXISTS idx_incidents_severity_status ON incidents(severity, review_status);
                 """
             )
+            self._migrate_incidents_status_constraint(conn)
         finally:
             if should_close:
                 conn.close()
+
+    def _migrate_incidents_status_constraint(self, conn: sqlite3.Connection) -> None:
+        """Upgrade legacy incidents tables whose CHECK constraint excludes 'Acknowledged'."""
+        row = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='incidents'"
+        ).fetchone()
+        if row is None:
+            return
+        ddl = row['sql'] or ''
+        if "'Acknowledged'" in ddl:
+            return
+
+        conn.execute('PRAGMA foreign_keys = OFF;')
+        try:
+            conn.execute('BEGIN IMMEDIATE;')
+            conn.execute(
+                """
+                CREATE TABLE incidents__migrated (
+                    incident_id TEXT PRIMARY KEY,
+                    call_id TEXT NOT NULL REFERENCES conversations(call_id) ON DELETE CASCADE,
+                    finding_id TEXT NOT NULL,
+                    policy_version TEXT NOT NULL,
+                    policy_id TEXT NOT NULL,
+                    policy_name TEXT NOT NULL,
+                    violation_category TEXT NOT NULL,
+                    severity TEXT NOT NULL CHECK (severity IN ('critical', 'high', 'medium', 'low')),
+                    detection_timestamp TEXT NOT NULL,
+                    agent_id TEXT NOT NULL,
+                    agent_name TEXT NOT NULL,
+                    review_status TEXT NOT NULL CHECK (review_status IN ('Open', 'Acknowledged', 'Under Review', 'Reviewed', 'Resolved', 'Escalated')),
+                    evidence TEXT NOT NULL,
+                    detection_explanation TEXT NOT NULL,
+                    recommended_action TEXT NOT NULL,
+                    payload_json TEXT NOT NULL,
+                    UNIQUE(finding_id, policy_version),
+                    FOREIGN KEY (finding_id, policy_version) REFERENCES findings(finding_id, policy_version) ON DELETE CASCADE
+                );
+                """
+            )
+            conn.execute('INSERT INTO incidents__migrated SELECT * FROM incidents;')
+            conn.execute('DROP TABLE incidents;')
+            conn.execute('ALTER TABLE incidents__migrated RENAME TO incidents;')
+            conn.execute('CREATE INDEX IF NOT EXISTS idx_incidents_call_id ON incidents(call_id);')
+            conn.execute('CREATE INDEX IF NOT EXISTS idx_incidents_severity_status ON incidents(severity, review_status);')
+            conn.execute('COMMIT;')
+        except Exception:
+            if conn.in_transaction:
+                conn.execute('ROLLBACK;')
+            raise
+        finally:
+            conn.execute('PRAGMA foreign_keys = ON;')
 
     def _insert_findings_and_incidents(
         self,
@@ -506,22 +558,25 @@ class SQLiteSafetyRepository(SafetyRepository):
                 if should_close:
                     conn.close()
 
+    @staticmethod
+    def _cutoff_iso_for_range(date_range: str) -> Optional[str]:
+        now_utc = datetime.now(timezone.utc)
+        cutoff_dt: Optional[datetime] = None
+        if date_range == '24h':
+            cutoff_dt = now_utc - timedelta(hours=24)
+        elif date_range == '7d':
+            cutoff_dt = now_utc - timedelta(days=7)
+        elif date_range == '30d':
+            cutoff_dt = now_utc - timedelta(days=30)
+        elif date_range == '90d':
+            cutoff_dt = now_utc - timedelta(days=90)
+        return cutoff_dt.isoformat() if cutoff_dt is not None else None
+
     def get_analytics_summary(self, date_range: str = 'all') -> dict[str, Any]:
         with self._lock:
             conn, should_close = self._get_connection()
             try:
-                now_utc = datetime.now(timezone.utc)
-                cutoff_dt: Optional[datetime] = None
-                if date_range == '24h':
-                    cutoff_dt = now_utc - timedelta(hours=24)
-                elif date_range == '7d':
-                    cutoff_dt = now_utc - timedelta(days=7)
-                elif date_range == '30d':
-                    cutoff_dt = now_utc - timedelta(days=30)
-                elif date_range == '90d':
-                    cutoff_dt = now_utc - timedelta(days=90)
-
-                cutoff_iso = cutoff_dt.isoformat() if cutoff_dt is not None else None
+                cutoff_iso = self._cutoff_iso_for_range(date_range)
 
                 if cutoff_iso is not None:
                     run_rows = conn.execute(
@@ -710,6 +765,295 @@ class SQLiteSafetyRepository(SafetyRepository):
                         'Unavailable until human-annotated ground-truth evaluation '
                         'labels are supplied.'
                     ),
+                }
+            finally:
+                if should_close:
+                    conn.close()
+
+    def get_analytics_series(
+        self,
+        date_range: str = 'all',
+        x_axis: str = 'time',
+        y_axis: str = 'violations',
+        policy_labels: Optional[dict[str, str]] = None,
+    ) -> dict[str, Any]:
+        """Aggregate persisted metrics across selectable X and Y dimensions."""
+        x_titles = {
+            'time': 'Date / Time',
+            'category': 'Policy Category',
+            'severity': 'Severity',
+            'policy': 'Policy Rule',
+        }
+        y_titles = {
+            'violations': 'Violation Count',
+            'conversations': 'Conversation Count',
+            'incidents': 'Incident Count',
+            'complianceRate': 'Compliance Rate (%)',
+        }
+
+        if x_axis != 'time' and y_axis == 'complianceRate':
+            return {
+                'dateRange': date_range,
+                'xAxis': x_axis,
+                'yAxis': y_axis,
+                'xLabel': x_titles.get(x_axis, x_axis),
+                'yLabel': y_titles.get(y_axis, y_axis),
+                'yUnit': '%',
+                'title': f'{y_titles[y_axis]} by {x_titles[x_axis]}',
+                'supported': False,
+                'reason': (
+                    'Compliance rate measures violation-free conversations over time '
+                    'and cannot be aggregated per violation category, severity, or rule.'
+                ),
+                'points': [],
+            }
+
+        with self._lock:
+            conn, should_close = self._get_connection()
+            try:
+                cutoff_iso = self._cutoff_iso_for_range(date_range)
+                if cutoff_iso is not None:
+                    run_rows = conn.execute(
+                        """
+                        SELECT call_id, policy_version, payload_json, created_at
+                        FROM evaluation_runs
+                        WHERE created_at >= ?
+                        ORDER BY created_at ASC, call_id ASC
+                        """,
+                        (cutoff_iso,),
+                    ).fetchall()
+                    finding_rows = conn.execute(
+                        """
+                        SELECT f.call_id, f.policy_version, f.policy_or_invariant_id,
+                               f.severity, f.category, er.created_at AS run_created_at
+                        FROM findings f
+                        INNER JOIN evaluation_runs er
+                            ON f.call_id = er.call_id AND f.policy_version = er.policy_version
+                        WHERE er.created_at >= ?
+                        """,
+                        (cutoff_iso,),
+                    ).fetchall()
+                    incident_rows = conn.execute(
+                        """
+                        SELECT i.incident_id, i.call_id, i.policy_id, i.policy_name,
+                               i.violation_category, i.severity, i.review_status,
+                               f.policy_or_invariant_id AS invariant_id,
+                               er.created_at AS run_created_at
+                        FROM incidents i
+                        INNER JOIN evaluation_runs er
+                            ON i.call_id = er.call_id AND i.policy_version = er.policy_version
+                        LEFT JOIN findings f
+                            ON i.finding_id = f.finding_id AND i.policy_version = f.policy_version
+                        WHERE er.created_at >= ?
+                        """,
+                        (cutoff_iso,),
+                    ).fetchall()
+                else:
+                    run_rows = conn.execute(
+                        """
+                        SELECT call_id, policy_version, payload_json, created_at
+                        FROM evaluation_runs
+                        ORDER BY created_at ASC, call_id ASC
+                        """
+                    ).fetchall()
+                    finding_rows = conn.execute(
+                        """
+                        SELECT f.call_id, f.policy_version, f.policy_or_invariant_id,
+                               f.severity, f.category, er.created_at AS run_created_at
+                        FROM findings f
+                        INNER JOIN evaluation_runs er
+                            ON f.call_id = er.call_id AND f.policy_version = er.policy_version
+                        """
+                    ).fetchall()
+                    incident_rows = conn.execute(
+                        """
+                        SELECT i.incident_id, i.call_id, i.policy_id, i.policy_name,
+                               i.violation_category, i.severity, i.review_status,
+                               f.policy_or_invariant_id AS invariant_id,
+                               er.created_at AS run_created_at
+                        FROM incidents i
+                        INNER JOIN evaluation_runs er
+                            ON i.call_id = er.call_id AND i.policy_version = er.policy_version
+                        LEFT JOIN findings f
+                            ON i.finding_id = f.finding_id AND i.policy_version = f.policy_version
+                        """
+                    ).fetchall()
+
+                def _bucket_for_iso(created_at: str) -> tuple[str, str]:
+                    dt = datetime.fromisoformat(created_at)
+                    if dt.tzinfo is None:
+                        dt = dt.replace(tzinfo=timezone.utc)
+                    else:
+                        dt = dt.astimezone(timezone.utc)
+                    if date_range == '24h':
+                        return dt.strftime('%Y-%m-%d %H:00'), dt.strftime('%H:00 UTC')
+                    return dt.strftime('%Y-%m-%d'), dt.strftime('%b %d')
+
+                points: list[dict[str, Any]] = []
+
+                if x_axis == 'time':
+                    buckets: dict[str, dict[str, Any]] = {}
+                    for rr in run_rows:
+                        b_key, b_label = _bucket_for_iso(rr['created_at'])
+                        if b_key not in buckets:
+                            buckets[b_key] = {
+                                'key': b_key,
+                                'label': b_label,
+                                'calls': {},
+                                'violations': 0,
+                                'incidents': 0,
+                            }
+                        payload = json.loads(rr['payload_json'])
+                        status = payload.get('complianceStatus', 'Compliant')
+                        buckets[b_key]['calls'][rr['call_id']] = status
+
+                    for fr in finding_rows:
+                        b_key, _ = _bucket_for_iso(fr['run_created_at'])
+                        if b_key in buckets:
+                            buckets[b_key]['violations'] += 1
+
+                    for ir in incident_rows:
+                        b_key, _ = _bucket_for_iso(ir['run_created_at'])
+                        if b_key in buckets:
+                            buckets[b_key]['incidents'] += 1
+
+                    for b_key in sorted(buckets.keys()):
+                        b = buckets[b_key]
+                        convs = len(b['calls'])
+                        compliant_convs = sum(
+                            1 for st in b['calls'].values() if st == 'Compliant'
+                        )
+                        viol_count = b['violations']
+                        inc_count = b['incidents']
+                        if y_axis == 'conversations':
+                            val: float = float(convs)
+                        elif y_axis == 'incidents':
+                            val = float(inc_count)
+                        elif y_axis == 'complianceRate':
+                            val = (
+                                round((compliant_convs / convs) * 100.0, 1)
+                                if convs > 0
+                                else 0.0
+                            )
+                        else:
+                            val = float(viol_count)
+
+                        points.append(
+                            {
+                                'key': b['key'],
+                                'label': b['label'],
+                                'value': val,
+                                'violationsCount': viol_count,
+                                'conversationsCount': convs,
+                                'incidentsCount': inc_count,
+                            }
+                        )
+                else:
+                    groups: dict[str, dict[str, Any]] = {}
+
+                    def _ensure_group(g_key: str, g_label: str) -> dict[str, Any]:
+                        if g_key not in groups:
+                            groups[g_key] = {
+                                'key': g_key,
+                                'label': g_label,
+                                'calls': set(),
+                                'violations': 0,
+                                'incidents': 0,
+                            }
+                        return groups[g_key]
+
+                    if x_axis == 'severity' and (finding_rows or incident_rows):
+                        for sev_key, sev_label in (
+                            ('critical', 'Critical'),
+                            ('high', 'High'),
+                            ('medium', 'Medium'),
+                            ('low', 'Low'),
+                        ):
+                            _ensure_group(sev_key, sev_label)
+
+                    for fr in finding_rows:
+                        if x_axis == 'category':
+                            gk = fr['category'] or 'Uncategorized'
+                            gl = gk
+                        elif x_axis == 'severity':
+                            gk = fr['severity']
+                            gl = gk.capitalize()
+                        else:
+                            gk = fr['policy_or_invariant_id']
+                            gl = (
+                                policy_labels.get(gk, gk)
+                                if policy_labels
+                                else gk
+                            )
+                        grp = _ensure_group(gk, gl)
+                        grp['violations'] += 1
+                        grp['calls'].add(fr['call_id'])
+
+                    for ir in incident_rows:
+                        if x_axis == 'category':
+                            gk = ir['violation_category']
+                            gl = gk
+                        elif x_axis == 'severity':
+                            gk = ir['severity']
+                            gl = gk.capitalize()
+                        else:
+                            gk = ir['invariant_id'] or ir['policy_id']
+                            gl = (
+                                policy_labels.get(gk, ir['policy_name'])
+                                if policy_labels
+                                else ir['policy_name']
+                            )
+                        grp = _ensure_group(gk, gl)
+                        grp['incidents'] += 1
+                        grp['calls'].add(ir['call_id'])
+
+                    if x_axis == 'severity':
+                        ordered_keys = [
+                            k for k in ('critical', 'high', 'medium', 'low') if k in groups
+                        ]
+                    else:
+                        ordered_keys = sorted(
+                            groups.keys(),
+                            key=lambda k: (
+                                -groups[k]['violations'],
+                                -groups[k]['incidents'],
+                                groups[k]['label'],
+                            ),
+                        )
+
+                    for gk in ordered_keys:
+                        g = groups[gk]
+                        convs = len(g['calls'])
+                        viol_count = g['violations']
+                        inc_count = g['incidents']
+                        if y_axis == 'conversations':
+                            val = float(convs)
+                        elif y_axis == 'incidents':
+                            val = float(inc_count)
+                        else:
+                            val = float(viol_count)
+                        points.append(
+                            {
+                                'key': g['key'],
+                                'label': g['label'],
+                                'value': val,
+                                'violationsCount': viol_count,
+                                'conversationsCount': convs,
+                                'incidentsCount': inc_count,
+                            }
+                        )
+
+                return {
+                    'dateRange': date_range,
+                    'xAxis': x_axis,
+                    'yAxis': y_axis,
+                    'xLabel': x_titles[x_axis],
+                    'yLabel': y_titles[y_axis],
+                    'yUnit': '%' if y_axis == 'complianceRate' else 'count',
+                    'title': f'{y_titles[y_axis]} by {x_titles[x_axis]}',
+                    'supported': True,
+                    'reason': None,
+                    'points': points,
                 }
             finally:
                 if should_close:

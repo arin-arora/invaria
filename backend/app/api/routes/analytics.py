@@ -8,6 +8,34 @@ from pydantic import BaseModel
 router = APIRouter(prefix='/analytics', tags=['Analytics'])
 
 DateRangeParam = Literal['24h', '7d', '30d', '90d', 'all']
+SeriesXAxis = Literal['time', 'category', 'severity', 'policy']
+SeriesYAxis = Literal['violations', 'conversations', 'incidents', 'complianceRate']
+
+
+class AnalyticsSeriesPoint(BaseModel):
+    """Single aggregated point for the interactive two-axis compliance graph."""
+
+    key: str
+    label: str
+    value: float
+    violationsCount: int
+    conversationsCount: int
+    incidentsCount: int
+
+
+class AnalyticsSeriesResponse(BaseModel):
+    """Structured multi-dimensional series aggregated from persisted SQLite data."""
+
+    dateRange: DateRangeParam
+    xAxis: SeriesXAxis
+    yAxis: SeriesYAxis
+    xLabel: str
+    yLabel: str
+    yUnit: Literal['count', '%']
+    title: str
+    supported: bool
+    reason: Optional[str] = None
+    points: list[AnalyticsSeriesPoint]
 
 
 class TimeSeriesBucket(BaseModel):
@@ -96,3 +124,30 @@ def get_analytics_summary(
         registeredRulesCount=registry.count(),
         enabledRulesCount=registry.count(enabled_only=True),
     )
+
+
+@router.get(
+    '/series',
+    response_model=AnalyticsSeriesResponse,
+    summary='Retrieve dynamically grouped compliance analytics series',
+)
+def get_analytics_series(
+    request: Request,
+    date_range: DateRangeParam = Query(default='all', alias='range'),
+    x_axis: SeriesXAxis = Query(default='time', alias='x'),
+    y_axis: SeriesYAxis = Query(default='violations', alias='y'),
+) -> AnalyticsSeriesResponse:
+    """Return read-only aggregated series for selectable X/Y axes and time window."""
+    repo = request.app.state.repository
+    registry = request.app.state.invariant_registry
+    policy_labels = {
+        defn.invariant_id: defn.name.replace('Demo ', '', 1)
+        for defn in registry.list_definitions()
+    }
+    series = repo.get_analytics_series(
+        date_range=date_range,
+        x_axis=x_axis,
+        y_axis=y_axis,
+        policy_labels=policy_labels,
+    )
+    return AnalyticsSeriesResponse(**series)

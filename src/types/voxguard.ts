@@ -1,17 +1,10 @@
 export type Severity = 'critical' | 'high' | 'medium' | 'low';
 
-export type DateRangeKey = '24h' | '7d' | '30d' | '90d';
-
-export type SessionStatus =
-  | 'Processing'
-  | 'Completed'
-  | 'Flagged'
-  | 'Requires Review';
-
-export type RiskLevel = 'Low' | 'Medium' | 'High' | 'Critical';
+export type DateRangeKey = '24h' | '7d' | '30d' | '90d' | 'all';
 
 export type ReviewStatus =
   | 'Open'
+  | 'Acknowledged'
   | 'Under Review'
   | 'Reviewed'
   | 'Resolved'
@@ -26,78 +19,6 @@ export type PolicyCategory =
 
 export type TranscriptSegmentSeverity = 'normal' | 'warning' | 'critical';
 
-export interface OverviewKPIs {
-  totalCallsMonitored: number;
-  callsAnalyzed: number;
-  policyViolations: number;
-  criticalIncidents: number;
-  complianceRate: number;
-  avgProcessingLatencyMs: number;
-  deltas: {
-    totalCalls: string;
-    callsAnalyzed: string;
-    policyViolations: string;
-    criticalIncidents: string;
-    complianceRate: string;
-    latency: string;
-  };
-}
-
-export interface TimeSeriesPoint {
-  label: string;
-  callsMonitored: number;
-  callsAnalyzed: number;
-  violations: number;
-  criticalViolations: number;
-}
-
-export interface SeverityBreakdownPoint {
-  severity: Severity;
-  label: string;
-  count: number;
-  color: string;
-}
-
-export interface CategoryBreakdownPoint {
-  category: PolicyCategory;
-  shortLabel: string;
-  count: number;
-  criticalCount: number;
-}
-
-export interface PipelineStageStatus {
-  id: string;
-  name: string;
-  description: string;
-  status: 'Operational' | 'Degraded' | 'Simulated';
-  throughputPerMin: string;
-  avgLatencyMs: number;
-  queueDepth: number;
-}
-
-export interface SystemActivityItem {
-  id: string;
-  timestamp: string;
-  actor: string;
-  action: string;
-  target: string;
-  type: 'detection' | 'review' | 'policy' | 'system';
-}
-
-export interface LiveSession {
-  callId: string;
-  agentId: string;
-  agentName: string;
-  workflow: string;
-  startTime: string;
-  durationSec: number;
-  status: SessionStatus;
-  riskLevel: RiskLevel;
-  violationCount: number;
-  pipelineStage: string;
-  language: string;
-}
-
 export interface TranscriptSegment {
   id: string;
   speaker: 'Agent' | 'Caller';
@@ -111,6 +32,19 @@ export interface TranscriptSegment {
   severity?: Severity;
   evidence?: string;
   explanation?: string;
+}
+
+export interface ConversationFinding {
+  findingId: string;
+  conversationId: string;
+  policyOrInvariantId: string;
+  severity: Severity;
+  explanation: string;
+  evidence: string;
+  timestamp: string;
+  segmentId?: string | null;
+  category?: PolicyCategory | null;
+  ruleVersion: string;
 }
 
 export interface ConversationViolation {
@@ -144,13 +78,37 @@ export interface ConversationRecord {
   language: string;
   callerRef: string;
   policyProfile: string;
+  policyVersion: string;
+  policyFingerprint: string;
+  evaluationHash: string;
   riskScore: number;
   overallSeverity: Severity | 'none';
   complianceStatus: 'Compliant' | 'Flagged' | 'Violation Confirmed';
   summary: string;
   invariantChecks: InvariantCheckResult[];
+  findings: ConversationFinding[];
   violations: ConversationViolation[];
   transcript: TranscriptSegment[];
+}
+
+export interface ConversationEvaluateInput {
+  callId: string;
+  agentId: string;
+  agentName: string;
+  workflow: string;
+  channel?: string;
+  startedAt: string;
+  durationSec: number;
+  language?: string;
+  callerRef?: string;
+  policyProfile?: string;
+  transcript: {
+    id: string;
+    speaker: 'Agent' | 'Caller';
+    timestamp: string;
+    text: string;
+  }[];
+  metadata?: Record<string, unknown>;
 }
 
 export interface IncidentAuditEntry {
@@ -163,6 +121,7 @@ export interface IncidentAuditEntry {
 export interface IncidentRecord {
   incidentId: string;
   callId: string;
+  findingId?: string | null;
   policyId: string;
   policyName: string;
   violationCategory: PolicyCategory;
@@ -182,83 +141,18 @@ export interface IncidentRecord {
   auditTrail: IncidentAuditEntry[];
 }
 
-export interface PolicyRule {
-  id: string;
-  code: string;
+export interface RegisteredPolicy {
+  invariantId: string;
+  policyId: string;
   name: string;
   category: PolicyCategory;
-  description: string;
   severity: Severity;
-  enabled: boolean;
-  detectionMethod:
-    | 'Deterministic Invariant'
-    | 'Semantic Classifier'
-    | 'Hybrid Invariant + LLM Judge'
-    | 'Pattern + Context Guard';
-  ruleSpec: string;
-  exampleTrigger: string;
-  lastUpdated: string;
-  simulatedHits24h: number;
-  isDemoPolicy: boolean;
-}
-
-export interface AgentStatRecord {
-  agentId: string;
-  agentName: string;
-  workflow: string;
-  callsMonitored: number;
-  violations: number;
-  criticalIncidents: number;
-  complianceRate: number;
-  avgLatencyMs: number;
-}
-
-export interface NotificationItem {
-  id: string;
-  title: string;
+  version: string;
   description: string;
-  timestamp: string;
-  severity: Severity | 'info';
-  read: boolean;
-  linkTo: string;
-}
-
-export interface InvariaSettings {
-  general: {
-    workspaceName: string;
-    environmentLabel: string;
-    timezone: string;
-    defaultDateRange: DateRangeKey;
-    compactTables: boolean;
-  };
-  monitoring: {
-    targetDailyVolume: number;
-    samplingRatePercent: number;
-    transcriptRetentionDays: number;
-    maskSensitivePreview: boolean;
-  };
-  detection: {
-    confidenceThreshold: number;
-    autoEscalateCritical: boolean;
-    invariantStrictness: 'Standard' | 'Strict' | 'Audit';
-    batchConcurrency: number;
-  };
-  notifications: {
-    criticalIncidentAlerts: boolean;
-    escalationAlerts: boolean;
-    dailyComplianceDigest: boolean;
-    alertDestination: string;
-  };
-}
-
-/** @deprecated Use InvariaSettings */
-export type VoxGuardSettings = InvariaSettings;
-
-export interface OverviewDataset {
-  kpis: OverviewKPIs;
-  timeSeries: TimeSeriesPoint[];
-  severityBreakdown: SeverityBreakdownPoint[];
-  categoryBreakdown: CategoryBreakdownPoint[];
+  enabled: boolean;
+  isDemoRule: boolean;
+  ruleOrigin: 'Demonstration Policy' | 'Core Invariant';
+  detectionMethod: 'Deterministic Invariant';
 }
 
 export interface BackendHealthStatus {
@@ -269,6 +163,22 @@ export interface BackendHealthStatus {
   engine_mode: 'deterministic';
   policy_version: string;
   registered_invariants_count: number;
+  timestamp: string;
+}
+
+export interface SystemStatus {
+  service: string;
+  version: string;
+  environment: string;
+  engineMode: 'deterministic';
+  policyVersion: string;
+  policyFingerprint: string;
+  registeredRulesCount: number;
+  enabledRulesCount: number;
+  databaseBackend: 'sqlite';
+  databasePath: string;
+  databaseStatus: 'connected' | 'error';
+  databaseFileExists: boolean;
   timestamp: string;
 }
 
@@ -304,7 +214,7 @@ export interface RecentIncidentSummary {
 }
 
 export interface RealAnalyticsSummary {
-  dateRange: DateRangeKey | 'all';
+  dateRange: DateRangeKey;
   totalEvaluations: number;
   totalConversations: number;
   compliantConversations: number;
@@ -327,4 +237,40 @@ export interface RealAnalyticsSummary {
   evaluationPrecision: number | null;
   evaluationRecall: number | null;
   evaluationMetricsNote: string;
+}
+
+export interface UiPreferences {
+  defaultDateRange: DateRangeKey;
+  compactDensity: boolean;
+  showDemoPolicyNotices: boolean;
+  operatorActor: string;
+}
+
+export type SeriesXAxis = 'time' | 'category' | 'severity' | 'policy';
+export type SeriesYAxis =
+  | 'violations'
+  | 'conversations'
+  | 'incidents'
+  | 'complianceRate';
+
+export interface AnalyticsSeriesPoint {
+  key: string;
+  label: string;
+  value: number;
+  violationsCount: number;
+  conversationsCount: number;
+  incidentsCount: number;
+}
+
+export interface AnalyticsSeriesResponse {
+  dateRange: DateRangeKey;
+  xAxis: SeriesXAxis;
+  yAxis: SeriesYAxis;
+  xLabel: string;
+  yLabel: string;
+  yUnit: 'count' | '%';
+  title: string;
+  supported: boolean;
+  reason?: string | null;
+  points: AnalyticsSeriesPoint[];
 }

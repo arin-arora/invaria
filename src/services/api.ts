@@ -1,237 +1,200 @@
-import {
-  DEFAULT_SETTINGS,
-  MOCK_AGENT_STATS,
-  MOCK_CONVERSATIONS,
-  MOCK_INCIDENTS,
-  MOCK_LIVE_SESSIONS,
-  MOCK_NOTIFICATIONS,
-  MOCK_PIPELINE_STAGES,
-  MOCK_POLICIES,
-  MOCK_SYSTEM_ACTIVITY,
-  OVERVIEW_DATASETS,
-} from '../data/mockData';
 import type {
-  AgentStatRecord,
+  AnalyticsSeriesResponse,
   BackendHealthStatus,
+  ConversationEvaluateInput,
   ConversationRecord,
   DateRangeKey,
   IncidentRecord,
-  InvariaSettings,
-  LiveSession,
-  NotificationItem,
-  OverviewDataset,
-  PipelineStageStatus,
-  PolicyRule,
   RealAnalyticsSummary,
+  RegisteredPolicy,
   ReviewStatus,
-  SystemActivityItem,
+  SeriesXAxis,
+  SeriesYAxis,
+  SystemStatus,
 } from '../types/voxguard';
 
-/**
- * INVARIA API Client Interface.
- *
- * Designed as a clean abstraction boundary so the current in-memory
- * simulated implementation can be swapped for FastAPI REST endpoints
- * (e.g. GET /api/v1/overview, PATCH /api/v1/incidents/:id) without
- * changing UI components.
- */
-export interface InvariaApiClient {
-  readonly mode: 'simulated' | 'remote';
-  readonly baseUrl: string;
-  getOverview(range: DateRangeKey): Promise<OverviewDataset>;
-  getPipelineStages(): Promise<PipelineStageStatus[]>;
-  getSystemActivity(): Promise<SystemActivityItem[]>;
-  getLiveSessions(): Promise<LiveSession[]>;
-  getConversations(): Promise<ConversationRecord[]>;
-  getConversationById(callId: string): Promise<ConversationRecord | undefined>;
-  getIncidents(): Promise<IncidentRecord[]>;
-  updateIncidentStatus(
-    incidentId: string,
-    status: ReviewStatus,
-    actor: string,
-    note?: string,
-  ): Promise<IncidentRecord>;
-  getPolicies(): Promise<PolicyRule[]>;
-  togglePolicy(policyId: string, enabled: boolean): Promise<PolicyRule>;
-  getAgentStats(): Promise<AgentStatRecord[]>;
-  getNotifications(): Promise<NotificationItem[]>;
-  getSettings(): Promise<InvariaSettings>;
-  saveSettings(settings: InvariaSettings): Promise<InvariaSettings>;
+const CONFIGURED_BASE_URL = (
+  import.meta.env.VITE_INVARIA_API_URL || ''
+).replace(/\/$/, '');
+
+const REQUEST_TIMEOUT_MS = 8000;
+
+export class ApiRequestError extends Error {
+  readonly status?: number;
+  readonly isNetworkError: boolean;
+
+  constructor(
+    message: string,
+    options?: { status?: number; isNetworkError?: boolean },
+  ) {
+    super(message);
+    this.name = 'ApiRequestError';
+    this.status = options?.status;
+    this.isNetworkError = options?.isNetworkError ?? false;
+  }
 }
 
-const clone = <T,>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
+async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
+  const controller = new AbortController();
+  const timeout = window.setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
 
-class MockInvariaApiClient implements InvariaApiClient {
-  public readonly mode = 'simulated' as const;
-  public readonly baseUrl = '/api/v1 (Simulated Local Store)';
+  try {
+    const response = await fetch(`${CONFIGURED_BASE_URL}${path}`, {
+      ...init,
+      headers: {
+        'Content-Type': 'application/json',
+        ...(init?.headers ?? {}),
+      },
+      signal: controller.signal,
+    });
 
-  private incidents: IncidentRecord[] = clone(MOCK_INCIDENTS);
-  private policies: PolicyRule[] = clone(MOCK_POLICIES);
-  private settings: InvariaSettings = clone(DEFAULT_SETTINGS);
+    if (!response.ok) {
+      let detail = `Backend returned HTTP ${response.status}`;
+      try {
+        const errorBody = (await response.json()) as { detail?: unknown };
+        if (typeof errorBody.detail === 'string' && errorBody.detail.trim()) {
+          detail = errorBody.detail;
+        } else if (Array.isArray(errorBody.detail) && errorBody.detail.length > 0) {
+          detail = JSON.stringify(errorBody.detail[0]);
+        }
+      } catch {
+        // Keep HTTP status detail
+      }
+      throw new ApiRequestError(detail, {
+        status: response.status,
+        isNetworkError: false,
+      });
+    }
 
-  async getOverview(range: DateRangeKey): Promise<OverviewDataset> {
-    return clone(OVERVIEW_DATASETS[range]);
+    return (await response.json()) as T;
+  } catch (err) {
+    if (err instanceof ApiRequestError) {
+      throw err;
+    }
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw new ApiRequestError(
+        `Request timed out after ${REQUEST_TIMEOUT_MS / 1000}s while contacting the INVARIA API.`,
+        { isNetworkError: true },
+      );
+    }
+    throw new ApiRequestError(
+      err instanceof Error
+        ? `Unable to reach the INVARIA backend API (${err.message}).`
+        : 'Unable to reach the INVARIA backend API.',
+      { isNetworkError: true },
+    );
+  } finally {
+    window.clearTimeout(timeout);
   }
+}
 
-  async getPipelineStages(): Promise<PipelineStageStatus[]> {
-    return clone(MOCK_PIPELINE_STAGES);
-  }
+export const invariaApi = {
+  apiBaseUrl: CONFIGURED_BASE_URL || '/api/v1 (via Vite proxy)',
 
-  async getSystemActivity(): Promise<SystemActivityItem[]> {
-    return clone(MOCK_SYSTEM_ACTIVITY);
-  }
+  getHealth(): Promise<BackendHealthStatus> {
+    return apiRequest<BackendHealthStatus>('/api/v1/health');
+  },
 
-  async getLiveSessions(): Promise<LiveSession[]> {
-    return clone(MOCK_LIVE_SESSIONS);
-  }
+  getSystemStatus(): Promise<SystemStatus> {
+    return apiRequest<SystemStatus>('/api/v1/system/status');
+  },
 
-  async getConversations(): Promise<ConversationRecord[]> {
-    return clone(MOCK_CONVERSATIONS);
-  }
+  getAnalyticsSummary(
+    range: DateRangeKey = 'all',
+  ): Promise<RealAnalyticsSummary> {
+    return apiRequest<RealAnalyticsSummary>(
+      `/api/v1/analytics/summary?range=${encodeURIComponent(range)}`,
+    );
+  },
 
-  async getConversationById(callId: string): Promise<ConversationRecord | undefined> {
-    const found = MOCK_CONVERSATIONS.find((c) => c.callId === callId);
-    return found ? clone(found) : undefined;
-  }
+  getAnalyticsSeries(
+    range: DateRangeKey = 'all',
+    xAxis: SeriesXAxis = 'time',
+    yAxis: SeriesYAxis = 'violations',
+  ): Promise<AnalyticsSeriesResponse> {
+    const qs = new URLSearchParams({
+      range,
+      x: xAxis,
+      y: yAxis,
+    });
+    return apiRequest<AnalyticsSeriesResponse>(
+      `/api/v1/analytics/series?${qs.toString()}`,
+    );
+  },
 
-  async getIncidents(): Promise<IncidentRecord[]> {
-    return clone(this.incidents);
-  }
+  getConversations(): Promise<ConversationRecord[]> {
+    return apiRequest<ConversationRecord[]>('/api/v1/conversations');
+  },
 
-  async updateIncidentStatus(
+  getConversation(callId: string): Promise<ConversationRecord> {
+    return apiRequest<ConversationRecord>(
+      `/api/v1/conversations/${encodeURIComponent(callId)}`,
+    );
+  },
+
+  evaluateConversation(
+    payload: ConversationEvaluateInput,
+  ): Promise<ConversationRecord> {
+    return apiRequest<ConversationRecord>('/api/v1/conversations/evaluate', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  getIncidents(params?: {
+    severity?: string;
+    reviewStatus?: string;
+    callId?: string;
+  }): Promise<IncidentRecord[]> {
+    const query = new URLSearchParams();
+    if (params?.severity) query.set('severity', params.severity);
+    if (params?.reviewStatus) query.set('reviewStatus', params.reviewStatus);
+    if (params?.callId) query.set('callId', params.callId);
+    const qs = query.toString();
+    return apiRequest<IncidentRecord[]>(
+      `/api/v1/incidents${qs ? `?${qs}` : ''}`,
+    );
+  },
+
+  getIncident(incidentId: string): Promise<IncidentRecord> {
+    return apiRequest<IncidentRecord>(
+      `/api/v1/incidents/${encodeURIComponent(incidentId)}`,
+    );
+  },
+
+  updateIncidentStatus(
     incidentId: string,
-    status: ReviewStatus,
+    reviewStatus: ReviewStatus,
     actor: string,
     note?: string,
   ): Promise<IncidentRecord> {
-    const idx = this.incidents.findIndex((inc) => inc.incidentId === incidentId);
-    if (idx === -1) {
-      throw new Error(`Incident ${incidentId} not found`);
-    }
-    const nowLabel = new Date().toLocaleTimeString('en-GB', {
-      hour12: false,
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit',
-    });
-    const actionLabel =
-      status === 'Reviewed'
-        ? 'Marked as Reviewed'
-        : status === 'Resolved'
-          ? 'Resolved Incident'
-          : status === 'Escalated'
-            ? 'Escalated Incident'
-            : `Updated status to ${status}`;
-
-    const updated: IncidentRecord = {
-      ...this.incidents[idx],
-      reviewStatus: status,
-      auditTrail: [
-        ...this.incidents[idx].auditTrail,
-        {
-          timestamp: `2026-12-03 ${nowLabel} IST`,
+    return apiRequest<IncidentRecord>(
+      `/api/v1/incidents/${encodeURIComponent(incidentId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({
+          reviewStatus,
           actor,
-          action: actionLabel,
-          note,
-        },
-      ],
-    };
-    this.incidents[idx] = updated;
-    return clone(updated);
-  }
-
-  async getPolicies(): Promise<PolicyRule[]> {
-    return clone(this.policies);
-  }
-
-  async togglePolicy(policyId: string, enabled: boolean): Promise<PolicyRule> {
-    const idx = this.policies.findIndex((p) => p.id === policyId);
-    if (idx === -1) {
-      throw new Error(`Policy ${policyId} not found`);
-    }
-    this.policies[idx] = {
-      ...this.policies[idx],
-      enabled,
-      lastUpdated: '2026-12-03',
-    };
-    return clone(this.policies[idx]);
-  }
-
-  async getAgentStats(): Promise<AgentStatRecord[]> {
-    return clone(MOCK_AGENT_STATS);
-  }
-
-  async getNotifications(): Promise<NotificationItem[]> {
-    return clone(MOCK_NOTIFICATIONS);
-  }
-
-  async getSettings(): Promise<InvariaSettings> {
-    return clone(this.settings);
-  }
-
-  async saveSettings(settings: InvariaSettings): Promise<InvariaSettings> {
-    this.settings = clone(settings);
-    return clone(this.settings);
-  }
-}
-
-export const invariaApi: InvariaApiClient = new MockInvariaApiClient();
-
-export class ApiRequestError extends Error {
-  public readonly status: number | null;
-
-  constructor(message: string, status: number | null = null) {
-    super(message);
-    this.name = 'ApiRequestError';
-    this.status = status;
-  }
-}
-
-const API_BASE = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.replace(/\/$/, '') ?? '';
-
-async function fetchBackendJson<T>(path: string, signal?: AbortSignal): Promise<T> {
-  let response: Response;
-  try {
-    response = await fetch(`${API_BASE}${path}`, {
-      method: 'GET',
-      headers: { Accept: 'application/json' },
-      signal,
-    });
-  } catch (err) {
-    if (err instanceof DOMException && err.name === 'AbortError') {
-      throw err;
-    }
-    throw new ApiRequestError(
-      'Unable to reach the INVARIA backend API. Verify the FastAPI server is running.',
-      null,
+          note: note?.trim() ? note.trim() : undefined,
+        }),
+      },
     );
-  }
-
-  if (!response.ok) {
-    let detail = `HTTP ${response.status}`;
-    try {
-      const payload = (await response.json()) as { detail?: string };
-      if (payload?.detail) detail = `${detail}: ${payload.detail}`;
-    } catch {
-      // Ignore non-JSON error body
-    }
-    throw new ApiRequestError(detail, response.status);
-  }
-
-  return (await response.json()) as T;
-}
-
-export const backendApi = {
-  getHealth(signal?: AbortSignal): Promise<BackendHealthStatus> {
-    return fetchBackendJson<BackendHealthStatus>('/api/v1/health', signal);
   },
-  getAnalyticsSummary(
-    range: DateRangeKey | 'all',
-    signal?: AbortSignal,
-  ): Promise<RealAnalyticsSummary> {
-    return fetchBackendJson<RealAnalyticsSummary>(
-      `/api/v1/analytics/summary?range=${encodeURIComponent(range)}`,
-      signal,
+
+  getPolicies(): Promise<RegisteredPolicy[]> {
+    return apiRequest<RegisteredPolicy[]>('/api/v1/policies');
+  },
+
+  togglePolicy(
+    policyOrInvariantId: string,
+    enabled: boolean,
+  ): Promise<RegisteredPolicy> {
+    return apiRequest<RegisteredPolicy>(
+      `/api/v1/policies/${encodeURIComponent(policyOrInvariantId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ enabled }),
+      },
     );
   },
 };

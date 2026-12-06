@@ -338,11 +338,14 @@ class DemoSensitiveDisclosureRule(InvariantRule):
 
 
 def build_default_demo_registry() -> InvariantRegistry:
-    """Create an InvariantRegistry preloaded with the 5 demonstration policy rules."""
+    """Create an InvariantRegistry preloaded with the 6 demonstration policy rules."""
+    from app.engine.rules.auth_secret_solicitation import DemoAuthSecretSolicitationRule
+
     registry = InvariantRegistry()
     registry.register(DemoPIIReadbackRule())
     registry.register(DemoAIDisclosureRule())
     registry.register(DemoUnauthorizedCommitmentRule())
     registry.register(DemoCoerciveLanguageRule())
     registry.register(DemoSensitiveDisclosureRule())
+    registry.register(DemoAuthSecretSolicitationRule())
     return registry

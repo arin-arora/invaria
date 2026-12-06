@@ -8,7 +8,7 @@ export const AppLayout: React.FC = () => {
   const [mobileOpen, setMobileOpen] = useState(false);
 
   return (
-    <div className="flex min-h-screen bg-[#080C14] text-slate-100">
+    <div className="flex min-h-screen bg-[#F8FAFC] text-slate-900">
       <Sidebar
         collapsed={collapsed}
         onToggleCollapse={() => setCollapsed((c) => !c)}
@@ -17,8 +17,8 @@ export const AppLayout: React.FC = () => {
       />
       <div className="flex min-w-0 flex-1 flex-col">
         <Topbar onOpenMobileMenu={() => setMobileOpen(true)} />
-        <main className="flex-1 p-4 lg:p-6">
-          <div className="mx-auto max-w-[1440px]">
+        <main className="flex-1 p-5 lg:p-6">
+          <div className="mx-auto max-w-[1400px]">
             <Outlet />
           </div>
         </main>
