@@ -4,7 +4,7 @@
 **Institution:** VIT Bhopal University  
 **College Roll Number:** 23BCE11106 
 **GitHub Repository:** https://github.com/arin-arora/invaria  
-**Target Commit Hash:** [PLACEHOLDER: ENTER FINAL FREEZE COMMIT HASH]  
+**Target Commit Hash:** c416883cae2559714321284169dd7fd5453bb881
 
 ---
 
@@ -36,7 +36,7 @@ The React 18, TypeScript, and Tailwind CSS console (`vite.config.ts` on dedicate
 Measured via `backend/benchmark.py` (6 rules, `macOS-27.0-arm64`, 8 cores, Python `3.9.6`, SQLite `3.54.0`):
 - **Engine Only (`3 turns`):** `n=1,000`: `2,506.8 calls/s` (`p99=1.409 ms`); `n=10,000`: `3,277.3 calls/s` (`p99=0.586 ms`); `n=100,000`: `3,271.2 calls/s` (`30.570s`, `p50=0.290 ms`, `p99=0.590 ms`, `3.08 MB` traced peak). `20 turns` (`n=1,000`): `1,108.9 calls/s` (`p99=1.048 ms`).
 - **Engine + SQLite WAL:** `1 worker` (`n=1,000`): `210.2 calls/s` (`p50=4.702 ms`, `p99=7.743 ms`); `1 worker` (`n=5,000`): `185.2 calls/s` (`p99=8.912 ms`); `8-thread` (`n=1,000`): `214.4 calls/s` (`p99=48.844 ms`).
-- **Verification:** `pytest -v`: **45 passed in 0.79s**; `tsc --noEmit` & `vite build`: **0 errors**. Precision/recall stay `null` without ground-truth labels.
+- **Verification:** `pytest -v`: **69 passed in 1.03s**; `tsc --noEmit` & `vite build`: **0 errors**. Precision/recall stay `null` without ground-truth labels.
 
 ## 7. Trade-Off Analysis & Scalability Limits
 - **Why SQLite:** Zero external DB setup, ACID durability, and sub-10ms writes (`~210 calls/s`) suit single-node prototype verification.
